@@ -1,0 +1,295 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>정보처리기사 필기 오답노트</title>
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-inner">
+      <h1 class="site-title">정처기 필기 오답노트</h1>
+      <nav class="site-nav" aria-label="주 메뉴">
+        <a href="#list" data-nav="list">목록</a>
+        <a href="#new" data-nav="new">등록</a>
+        <a href="#settings" data-nav="settings">설정</a>
+      </nav>
+      <label class="standard-picker">
+        <span>과목 기준</span>
+        <select id="subject-standard">
+          <option value="2026">2026 (5과목)</option>
+          <option value="2027">2027 (4과목)</option>
+        </select>
+      </label>
+    </div>
+  </header>
+
+  <main>
+    <!-- 목록 -->
+    <section id="view-list" hidden>
+      <h2>오답 목록</h2>
+
+      <div class="filters" id="filters">
+        <label class="filter-search">
+          <span>검색</span>
+          <input type="search" id="filter-keyword" placeholder="문제, 해설, 태그, 출처 등">
+        </label>
+        <button type="button" class="btn btn-small" id="filter-toggle" aria-expanded="false" aria-controls="filters">필터·정렬 열기</button>
+        <label>
+          <span>과목</span>
+          <select id="filter-subject"></select>
+        </label>
+        <label>
+          <span>태그</span>
+          <select id="filter-tag"></select>
+        </label>
+        <label>
+          <span>오답 유형</span>
+          <select id="filter-error-type"></select>
+        </label>
+        <label>
+          <span>실기 연계</span>
+          <select id="filter-practical">
+            <option value="">전체</option>
+            <option value="yes">실기 연계만</option>
+            <option value="no">실기 연계 제외</option>
+          </select>
+        </label>
+        <label>
+          <span>중요도</span>
+          <select id="filter-importance">
+            <option value="">전체</option>
+            <option value="3">★★★</option>
+            <option value="2">★★</option>
+            <option value="1">★</option>
+          </select>
+        </label>
+        <label>
+          <span>졸업</span>
+          <select id="filter-graduated">
+            <option value="hide">졸업 숨김</option>
+            <option value="all">졸업 포함</option>
+            <option value="only">졸업만</option>
+          </select>
+        </label>
+        <label>
+          <span>정렬</span>
+          <select id="sort-order">
+            <option value="newest">최신순</option>
+            <option value="due">복습 예정순</option>
+            <option value="wrong">오답 횟수순</option>
+          </select>
+        </label>
+      </div>
+
+      <div class="list-status">
+        <p id="list-count" aria-live="polite"></p>
+        <button type="button" class="btn btn-small" id="filter-reset">필터 초기화</button>
+      </div>
+      <div id="note-list" class="note-list"></div>
+    </section>
+
+    <!-- 등록 / 수정 -->
+    <section id="view-form" hidden>
+      <h2 id="form-title">오답 등록</h2>
+
+      <form id="note-form" novalidate autocomplete="off">
+        <fieldset>
+          <legend>출처</legend>
+          <div class="grid">
+            <label>
+              <span>사이트/교재명 <em class="required">필수</em></span>
+              <input type="text" name="sourceSite" required>
+            </label>
+            <label>
+              <span>회차</span>
+              <input type="text" name="sourceRound" placeholder="예: 2022년 2회">
+            </label>
+            <label>
+              <span>문항 번호</span>
+              <input type="number" name="sourceNumber" min="1" step="1" inputmode="numeric">
+            </label>
+          </div>
+        </fieldset>
+
+        <fieldset>
+          <legend>분류</legend>
+          <div class="grid">
+            <label>
+              <span>과목 (2026 기준) <em class="required">필수</em></span>
+              <select name="subject2026" required></select>
+            </label>
+            <label>
+              <span>과목 (2027 기준) <em class="required">필수</em></span>
+              <select name="subject2027" required></select>
+            </label>
+          </div>
+          <p class="hint">한쪽을 고르면 이름이 같은 과목이 다른 쪽에 자동으로 선택됩니다. 같은 과목이 없으면 직접 골라 주세요.</p>
+          <div class="grid">
+            <label>
+              <span>단원</span>
+              <input type="text" name="unit" placeholder="예: SQL 응용">
+            </label>
+            <label>
+              <span>키워드 태그 (쉼표로 구분)</span>
+              <input type="text" name="tags" placeholder="예: 집계 함수, NULL">
+            </label>
+          </div>
+        </fieldset>
+
+        <fieldset>
+          <legend>문제</legend>
+          <p class="notice">가능하면 원문 전체 대신 핵심 요약과 내 말로 쓴 해설로 기록하세요.</p>
+          <label>
+            <span>문제 요약 또는 본문 <em class="required">이미지·코드가 없으면 필수</em></span>
+            <textarea name="questionText" rows="4"></textarea>
+          </label>
+
+          <div class="grid">
+            <label>
+              <span>코드 블록</span>
+              <select name="codeLanguage">
+                <option value="">코드 없음</option>
+                <option value="C">C</option>
+                <option value="Java">Java</option>
+                <option value="Python">Python</option>
+                <option value="SQL">SQL</option>
+              </select>
+            </label>
+          </div>
+          <label id="code-field" hidden>
+            <span>코드 (Tab: 들여쓰기, Shift+Tab: 이전 칸으로 이동)</span>
+            <textarea name="codeContent" class="code-input" rows="8" spellcheck="false"
+              autocapitalize="off" autocorrect="off" wrap="off"></textarea>
+          </label>
+
+          <label>
+            <span>이미지 첨부</span>
+            <input type="file" name="image" accept="image/*">
+          </label>
+          <div id="image-preview" class="image-preview" hidden>
+            <img alt="첨부한 이미지 미리보기">
+            <button type="button" class="btn btn-small" id="image-remove">이미지 제거</button>
+          </div>
+
+          <div class="choices-input">
+            <label><span>보기 1</span><input type="text" name="choice1"></label>
+            <label><span>보기 2</span><input type="text" name="choice2"></label>
+            <label><span>보기 3</span><input type="text" name="choice3"></label>
+            <label><span>보기 4</span><input type="text" name="choice4"></label>
+          </div>
+          <p class="hint">이미지 안에 보기가 있으면 비워 두어도 됩니다.</p>
+        </fieldset>
+
+        <fieldset>
+          <legend>정답과 오답 유형</legend>
+          <div class="grid">
+            <label>
+              <span>정답 번호 <em class="required">필수</em></span>
+              <select name="answer" required>
+                <option value="">선택하세요</option>
+                <option value="1">1번</option>
+                <option value="2">2번</option>
+                <option value="3">3번</option>
+                <option value="4">4번</option>
+              </select>
+            </label>
+            <label>
+              <span>내가 고른 번호</span>
+              <select name="myAnswer">
+                <option value="">기억 안 남 / 무응답</option>
+                <option value="1">1번</option>
+                <option value="2">2번</option>
+                <option value="3">3번</option>
+                <option value="4">4번</option>
+              </select>
+            </label>
+            <label>
+              <span>오답 유형 <em class="required">필수</em></span>
+              <select name="errorType" required></select>
+            </label>
+          </div>
+          <div id="confusion-field" class="confusion-input" hidden>
+            <label><span>헷갈린 개념 A</span><input type="text" name="confusionA"></label>
+            <span class="versus">vs</span>
+            <label><span>헷갈린 개념 B</span><input type="text" name="confusionB"></label>
+          </div>
+        </fieldset>
+
+        <fieldset>
+          <legend>해설과 암기 포인트</legend>
+          <label>
+            <span>해설 (정답 근거를 내 말로 정리)</span>
+            <textarea name="explanation" rows="4"></textarea>
+          </label>
+          <div class="grid">
+            <label>
+              <span>두문자</span>
+              <input type="text" name="memoAcronym">
+            </label>
+            <label>
+              <span>한 줄 요약</span>
+              <input type="text" name="memoSummary">
+            </label>
+          </div>
+        </fieldset>
+
+        <fieldset>
+          <legend>표시</legend>
+          <label class="check">
+            <input type="checkbox" name="practical">
+            <span>실기 연계 (SQL, 코드 출력, 보안 용어 등 실기에도 나오는 개념)</span>
+          </label>
+          <div class="importance" role="radiogroup" aria-label="중요도">
+            <span>중요도</span>
+            <label><input type="radio" name="importance" value="1" checked><span aria-label="1점">★</span></label>
+            <label><input type="radio" name="importance" value="2"><span aria-label="2점">★★</span></label>
+            <label><input type="radio" name="importance" value="3"><span aria-label="3점">★★★</span></label>
+          </div>
+        </fieldset>
+
+        <div class="form-actions">
+          <button type="submit" class="btn btn-primary" id="form-submit">저장</button>
+          <button type="button" class="btn" id="form-cancel">취소</button>
+        </div>
+      </form>
+    </section>
+
+    <!-- 설정 -->
+    <section id="view-settings" hidden>
+      <h2>설정</h2>
+      <div class="panel">
+        <h3>이용 안내</h3>
+        <p id="consent-status"></p>
+        <button type="button" class="btn" id="show-notice">안내문 다시 보기</button>
+      </div>
+    </section>
+
+    <!-- 저장소를 열 수 없을 때 -->
+    <section id="view-error" class="panel" hidden>
+      <h2>저장소를 열 수 없습니다</h2>
+      <p>이 앱은 브라우저의 IndexedDB에 데이터를 저장합니다. 시크릿 모드이거나 사이트 데이터 저장이 차단되어 있지 않은지 확인한 뒤 새로고침해 주세요.</p>
+      <p id="error-detail" class="hint"></p>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <p>본 앱은 개인 학습용 오답노트 도구입니다. 사용자가 입력한 문제의 저작권은 원 출처(출판사·문제 제공 사이트 등)에 있으며, 입력된 데이터는 사용자 브라우저에만 저장되고 외부로 전송되지 않습니다. 본 앱은 한국산업인력공단 및 각 교재·사이트와 무관한 비공식 도구입니다.</p>
+  </footer>
+
+  <dialog id="notice-dialog" aria-labelledby="notice-title">
+    <h2 id="notice-title">이용 전 안내</h2>
+    <ul>
+      <li>문제 원문은 <strong>개인 학습 목적으로만</strong> 입력해 주세요.</li>
+      <li>백업 파일을 <strong>공개 저장소·커뮤니티·SNS에 올리지 마세요.</strong> 제3자의 저작물이 포함될 수 있습니다.</li>
+    </ul>
+    <button type="button" class="btn btn-primary" id="notice-confirm">확인</button>
+  </dialog>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+  <script src="js/db.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>

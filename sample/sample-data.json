@@ -1,0 +1,94 @@
+{
+  "app": "ipe-cbt-wrongnote",
+  "version": 1,
+  "exportedAt": "2026-12-14T00:00:00.000Z",
+  "notes": [
+    {
+      "id": "sample-001",
+      "createdAt": "2026-12-14T00:00:00.000Z",
+      "updatedAt": "2026-12-14T00:00:00.000Z",
+      "source": { "site": "예시(자체 작성)", "round": "예시 1회", "number": 1 },
+      "subjects": { "2026": "db", "2027": "db" },
+      "unit": "SQL 응용",
+      "tags": ["집계 함수", "NULL", "DISTINCT"],
+      "question": {
+        "text": "동아리원 테이블의 학과 열에 'AI', 'AI', '보안', NULL, '보안' 다섯 값이 들어 있다. 아래 SQL의 결과는?",
+        "choices": ["2", "3", "4", "5"],
+        "code": {
+          "language": "SQL",
+          "content": "SELECT COUNT(DISTINCT 학과)\n  FROM 동아리원;"
+        },
+        "image": null
+      },
+      "answer": 1,
+      "myAnswer": 2,
+      "errorType": "concept",
+      "confusion": null,
+      "explanation": "COUNT(열)은 NULL을 세지 않는다. DISTINCT로 중복까지 빼면 'AI'와 '보안'만 남아 2가 된다.",
+      "memo": { "acronym": "", "summary": "COUNT(*)만 NULL 행까지 센다" },
+      "practical": true,
+      "importance": 3,
+      "review": {
+        "count": 0, "lastAt": null, "nextAt": "2026-12-15",
+        "streak": 0, "wrongCount": 0, "graduated": false
+      }
+    },
+    {
+      "id": "sample-002",
+      "createdAt": "2026-12-14T00:01:00.000Z",
+      "updatedAt": "2026-12-14T00:01:00.000Z",
+      "source": { "site": "예시(자체 작성)", "round": "예시 1회", "number": 2 },
+      "subjects": { "2026": "lang", "2027": "lang" },
+      "unit": "파이썬 기초",
+      "tags": ["range", "continue", "코드 출력"],
+      "question": {
+        "text": "다음 파이썬 코드의 출력 결과는?",
+        "choices": ["12", "19", "21", "28"],
+        "code": {
+          "language": "Python",
+          "content": "def shelf(n):\n    total = 0\n    for i in range(1, n):\n        if i % 3 == 0:\n            continue\n        total += i\n    return total\n\nprint(shelf(7))"
+        },
+        "image": null
+      },
+      "answer": 1,
+      "myAnswer": 2,
+      "errorType": "misread",
+      "confusion": null,
+      "explanation": "range(1, 7)은 1부터 6까지다. 3의 배수인 3과 6을 건너뛰면 1 + 2 + 4 + 5 = 12. 끝값 7까지 더해서 19로 잘못 계산했다.",
+      "memo": { "acronym": "", "summary": "range의 끝값은 포함되지 않는다" },
+      "practical": true,
+      "importance": 2,
+      "review": {
+        "count": 0, "lastAt": null, "nextAt": "2026-12-15",
+        "streak": 0, "wrongCount": 0, "graduated": false
+      }
+    },
+    {
+      "id": "sample-003",
+      "createdAt": "2026-12-14T00:02:00.000Z",
+      "updatedAt": "2026-12-14T00:02:00.000Z",
+      "source": { "site": "예시(자체 작성)", "round": "예시 1회", "number": 3 },
+      "subjects": { "2026": "dev", "2027": "dev" },
+      "unit": "애플리케이션 테스트",
+      "tags": ["블랙박스 테스트", "화이트박스 테스트"],
+      "question": {
+        "text": "프로그램 내부 구조는 보지 않고, 입력값과 기대 출력만 비교해 기능을 확인하는 테스트 방식은?",
+        "choices": ["화이트박스 테스트", "블랙박스 테스트", "기초 경로 테스트", "루프 테스트"],
+        "code": null,
+        "image": null
+      },
+      "answer": 2,
+      "myAnswer": 1,
+      "errorType": "confusion",
+      "confusion": { "a": "화이트박스 테스트", "b": "블랙박스 테스트" },
+      "explanation": "상자 속이 안 보이면 블랙박스, 속이 보이면 화이트박스다. 기초 경로 테스트와 루프 테스트는 내부 구조를 보는 화이트박스 쪽이다.",
+      "memo": { "acronym": "", "summary": "블랙 = 안 보임 = 기능 중심" },
+      "practical": true,
+      "importance": 2,
+      "review": {
+        "count": 0, "lastAt": null, "nextAt": "2026-12-15",
+        "streak": 0, "wrongCount": 0, "graduated": false
+      }
+    }
+  ]
+}
