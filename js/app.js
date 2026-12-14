@@ -1,6 +1,7 @@
 'use strict';
 
-(() => {
+/** 화면 공통 기능과 목록·등록·설정 화면. 다른 화면 파일은 App을 통해 공통 기능을 쓴다. */
+const App = (() => {
   // ---------------------------------------------------------------- 상수
 
   const SUBJECT_NAMES = {
@@ -80,6 +81,11 @@
       .join(' · ');
   }
 
+  /** 오늘 복습할 차례인지(밀린 문제 포함). */
+  function isDue(note) {
+    return !note.review.graduated && note.review.nextAt <= localDate();
+  }
+
   function fillSelect(select, entries, placeholder) {
     const options = entries.map(([value, label]) => new Option(label, value));
     if (placeholder !== undefined) options.unshift(new Option(placeholder, ''));
@@ -106,6 +112,8 @@
     graduated: $('#filter-graduated'),
     sort: $('#sort-order'),
   };
+
+  const subjectName = (note) => SUBJECT_NAMES[note.subjects[standard]];
 
   function refreshSubjectFilter() {
     const previous = filters.subject.value;
@@ -239,7 +247,7 @@
       el('p', { className: 'note-title', textContent: title }),
       el('div', { className: 'badges' },
         importance,
-        badge(SUBJECT_NAMES[note.subjects[standard]], 'badge-subject'),
+        badge(subjectName(note), 'badge-subject'),
         note.unit ? badge(note.unit) : null,
         badge(ERROR_TYPES[note.errorType]),
         note.practical ? badge('실기 연계', 'badge-practical') : null,
@@ -250,49 +258,65 @@
       el('div', { className: 'note-actions' }, editLink, deleteButton));
   }
 
-  function createDetail(note) {
-    const { question } = note;
-    const section = (heading, ...content) =>
-      el('section', {}, el('h3', { textContent: heading }), ...content);
-    const prose = (text) => el('p', { className: 'prose', textContent: text });
+  const section = (heading, ...content) =>
+    el('section', {}, el('h3', { textContent: heading }), ...content);
+  const prose = (text) => el('p', { className: 'prose', textContent: text });
+  const choiceText = (choice, index) => `${index + 1}. ${choice || '(보기 내용 없음)'}`;
 
-    const detail = el('div', { className: 'note-detail' });
+  /** 문제 본문·코드·이미지. 만든 이미지 URL은 imageUrls에 담아 호출한 쪽에서 해제한다. */
+  function createQuestion({ question }, imageUrls) {
+    const parts = [];
 
-    if (question.text) detail.append(section('문제', prose(question.text)));
+    if (question.text) parts.push(section('문제', prose(question.text)));
 
     if (question.code) {
-      detail.append(el('div', { className: 'code-block' },
+      parts.push(el('div', { className: 'code-block' },
         el('div', { className: 'code-language', textContent: question.code.language }),
         el('pre', {}, el('code', { textContent: question.code.content }))));
     }
 
     if (question.image) {
       const url = URL.createObjectURL(question.image.blob);
-      listImageUrls.push(url);
-      detail.append(el('img', { src: url, alt: '문제에 첨부한 이미지' }));
+      imageUrls.push(url);
+      parts.push(el('img', { src: url, alt: '문제에 첨부한 이미지' }));
     }
 
-    const choices = question.choices.map((choice, index) => {
+    return parts;
+  }
+
+  /** 정답과 고른 번호를 표시한 보기 목록. */
+  function createChoices(note, chosen, chosenLabel) {
+    const choices = note.question.choices.map((choice, index) => {
       const number = index + 1;
       const isAnswer = number === note.answer;
-      const isMine = number === note.myAnswer;
-      const marks = [isAnswer ? '정답' : '', isMine ? '내 선택' : ''].filter(Boolean).join(' · ');
-      const item = el('li', {}, `${number}. ${choice || '(보기 내용 없음)'}`,
+      const isMine = number === chosen;
+      const marks = [isAnswer ? '정답' : '', isMine ? chosenLabel : ''].filter(Boolean).join(' · ');
+      const item = el('li', {}, choiceText(choice, index),
         marks ? el('span', { className: 'choice-mark', textContent: marks }) : null);
       item.classList.toggle('is-answer', isAnswer);
       item.classList.toggle('is-mine', isMine);
       return item;
     });
-    detail.append(section('보기', el('ol', { className: 'choice-list' }, ...choices)));
+    return section('보기', el('ol', { className: 'choice-list' }, ...choices));
+  }
 
+  /** 헷갈린 개념·해설·암기 포인트. */
+  function createExplanation(note) {
+    const parts = [];
     if (note.confusion) {
-      detail.append(section('헷갈린 개념', prose(`${note.confusion.a} vs ${note.confusion.b}`)));
+      parts.push(section('헷갈린 개념', prose(`${note.confusion.a} vs ${note.confusion.b}`)));
     }
-    if (note.explanation) detail.append(section('해설', prose(note.explanation)));
-    if (note.memo.acronym) detail.append(section('두문자', prose(note.memo.acronym)));
-    if (note.memo.summary) detail.append(section('한 줄 요약', prose(note.memo.summary)));
+    if (note.explanation) parts.push(section('해설', prose(note.explanation)));
+    if (note.memo.acronym) parts.push(section('두문자', prose(note.memo.acronym)));
+    if (note.memo.summary) parts.push(section('한 줄 요약', prose(note.memo.summary)));
+    return parts;
+  }
 
-    return detail;
+  function createDetail(note) {
+    return el('div', { className: 'note-detail' },
+      ...createQuestion(note, listImageUrls),
+      createChoices(note, note.myAnswer, '내 선택'),
+      ...createExplanation(note));
   }
 
   async function removeNote(note) {
@@ -640,10 +664,20 @@
     window.scrollTo(0, 0);
   }
 
+  /** 다른 파일이 등록한 화면. { 이름: { sectionId, render } } */
+  const views = {};
+
+  function registerView(name, view) {
+    views[name] = view;
+  }
+
   async function route() {
     const [name, id] = location.hash.slice(1).split('/');
     try {
-      if (name === 'new' || (name === 'edit' && id)) {
+      if (Object.hasOwn(views, name)) {
+        await views[name].render();
+        showView(views[name].sectionId, name);
+      } else if (name === 'new' || (name === 'edit' && id)) {
         if (await openForm(name === 'edit' ? id : null)) {
           showView('view-form', name === 'new' ? 'new' : 'list');
         }
@@ -687,6 +721,9 @@
       } catch (error) {
         reportError('과목 기준을 저장하지 못했습니다.', error);
       }
+      // 과목 이름을 보여 주는 다른 화면도 새 기준으로 다시 그린다.
+      const [name] = location.hash.slice(1).split('/');
+      if (Object.hasOwn(views, name)) await route();
     });
   }
 
@@ -713,5 +750,22 @@
     if (!consent) noticeDialog.showModal();
   }
 
-  start();
+  // review.js 등 뒤에 오는 파일이 화면을 등록한 다음에 시작한다.
+  document.addEventListener('DOMContentLoaded', start);
+
+  return {
+    $,
+    el,
+    toast,
+    reportError,
+    localDate,
+    sourceText,
+    subjectName,
+    isDue,
+    choiceText,
+    createQuestion,
+    createChoices,
+    createExplanation,
+    registerView,
+  };
 })();

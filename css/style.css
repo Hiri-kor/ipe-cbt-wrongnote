@@ -557,6 +557,70 @@ fieldset .importance label > span {
   gap: 8px;
 }
 
+/* ---------- 복습 ---------- */
+
+.review-content {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  outline: none;
+}
+
+.mode-buttons {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 12px;
+}
+
+.mode-button {
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: flex-start;
+  gap: 4px;
+  padding: 16px;
+  text-align: left;
+}
+
+.mode-button strong {
+  color: var(--accent);
+}
+
+.mode-button span {
+  font-size: 0.9rem;
+  color: var(--text-muted);
+}
+
+.review-progress {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.choice-button {
+  justify-content: flex-start;
+  padding: 10px 12px;
+  text-align: left;
+}
+
+.result {
+  padding: 10px 12px;
+  border: 1px solid;
+  border-radius: 6px;
+  font-weight: 600;
+}
+
+.result.is-correct {
+  background: var(--correct-soft);
+  color: var(--correct);
+}
+
+.result.is-wrong {
+  background: var(--wrong-soft);
+  color: var(--danger);
+}
+
 /* ---------- 안내 모달 / 알림 ---------- */
 
 dialog {
@@ -598,12 +662,20 @@ dialog li + li {
 }
 
 @media (max-width: 560px) {
+  /* 첫 줄: 제목과 과목 기준, 둘째 줄: 메뉴 */
   .site-title {
+    font-size: 1rem;
+  }
+
+  .site-nav {
+    order: 1;
     width: 100%;
   }
 
   .site-nav a {
-    padding: 8px 10px;
+    flex: 1;
+    padding: 8px 4px;
+    text-align: center;
   }
 
   .standard-picker > span {
