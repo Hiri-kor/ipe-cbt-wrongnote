@@ -24,8 +24,16 @@
           <option value="2027">2027 (4과목)</option>
         </select>
       </label>
+      <button type="button" class="btn theme-toggle" id="theme-toggle"></button>
     </div>
   </header>
+
+  <div id="backup-banner" class="backup-banner" hidden>
+    <div class="banner-inner">
+      <p><span id="backup-banner-text"></span> 데이터는 이 브라우저에만 있으니 백업해 두세요.</p>
+      <a class="btn btn-small" href="#settings">백업하러 가기</a>
+    </div>
+  </div>
 
   <main>
     <!-- 홈 -->
@@ -274,6 +282,16 @@
     <section id="view-settings" hidden>
       <h2>설정</h2>
       <div class="panel">
+        <h3>백업</h3>
+        <p id="backup-status"></p>
+        <button type="button" class="btn btn-primary" id="export-button">JSON 내보내기</button>
+        <label class="import-field">
+          <span>JSON 가져오기</span>
+          <input type="file" id="import-file" accept=".json,application/json">
+        </label>
+        <p id="import-result" role="status"></p>
+      </div>
+      <div class="panel">
         <h3>이용 안내</h3>
         <p id="consent-status"></p>
         <button type="button" class="btn" id="show-notice">안내문 다시 보기</button>
@@ -299,6 +317,16 @@
       <li>백업 파일을 <strong>공개 저장소·커뮤니티·SNS에 올리지 마세요.</strong> 제3자의 저작물이 포함될 수 있습니다.</li>
     </ul>
     <button type="button" class="btn btn-primary" id="notice-confirm">확인</button>
+  </dialog>
+
+  <dialog id="duplicate-dialog" aria-labelledby="duplicate-title">
+    <h2 id="duplicate-title">같은 문제가 있습니다</h2>
+    <p id="duplicate-message"></p>
+    <form method="dialog" class="dialog-actions">
+      <button class="btn btn-primary" value="skip">건너뛰기</button>
+      <button class="btn" value="overwrite">덮어쓰기</button>
+      <button class="btn" value="">취소</button>
+    </form>
   </dialog>
 
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>

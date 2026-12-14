@@ -621,6 +621,256 @@ const App = (() => {
     });
   }
 
+  // ---------------------------------------------------------------- 백업
+
+  const BACKUP_APP = 'ipe-cbt-wrongnote';
+  const BACKUP_VERSION = 1;
+  const BACKUP_REMINDER_DAYS = 7;
+  const EXPORT_WARNING = '백업 파일에는 제3자 저작물(문제 원문·이미지)이 포함될 수 있습니다. 개인 보관용으로만 사용하고 공유하지 마세요.';
+
+  let lastBackupAt = null;
+
+  function blobToDataUrl(blob) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result);
+      reader.onerror = () => reject(reader.error);
+      reader.readAsDataURL(blob);
+    });
+  }
+
+  function dataUrlToImage({ name, dataUrl }) {
+    const comma = dataUrl.indexOf(',');
+    const header = /^data:(image\/[\w.+-]+);base64$/.exec(dataUrl.slice(0, comma));
+    if (!header) throw new Error('이미지 형식이 올바르지 않습니다.');
+    const bytes = Uint8Array.from(atob(dataUrl.slice(comma + 1)), (char) => char.charCodeAt(0));
+    return { name: String(name || ''), type: header[1], blob: new Blob([bytes], { type: header[1] }) };
+  }
+
+  async function toBackupNote(note) {
+    const { image } = note.question;
+    if (!image) return note;
+    const dataUrl = await blobToDataUrl(image.blob);
+    return {
+      ...note,
+      question: { ...note.question, image: { name: image.name, type: image.type, dataUrl } },
+    };
+  }
+
+  async function exportBackup() {
+    try {
+      const all = await DB.getAllNotes();
+      if (all.length === 0) {
+        toast('내보낼 오답이 없습니다.');
+        return;
+      }
+      if (!confirm(EXPORT_WARNING)) return;
+
+      const now = new Date();
+      const json = JSON.stringify({
+        app: BACKUP_APP,
+        version: BACKUP_VERSION,
+        exportedAt: now.toISOString(),
+        notes: await Promise.all(all.map(toBackupNote)),
+      });
+      const url = URL.createObjectURL(new Blob([json], { type: 'application/json' }));
+      const link = el('a', {
+        href: url, download: `cbt-note-backup-${localDate(0, now).replaceAll('-', '')}.private.json`,
+      });
+      document.body.append(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+
+      lastBackupAt = now.toISOString();
+      await DB.setSetting('lastBackupAt', lastBackupAt);
+      renderSettings();
+      await updateBackupBanner();
+      toast(`오답 ${all.length}개를 내보냈습니다.`);
+    } catch (error) {
+      reportError('내보내지 못했습니다.', error);
+    }
+  }
+
+  /** 백업 파일의 오답 1건을 검사해 저장 형식으로 바꾼다. 꼭 필요한 값이 잘못되면 오류를 던진다. */
+  function fromBackupNote(raw) {
+    const text = (value) => (typeof value === 'string' ? value : '');
+    const count = (value) => (Number.isInteger(value) && value >= 0 ? value : 0);
+    const isChoice = (value) => Number.isInteger(value) && value >= 1 && value <= 4;
+    const isoDate = (value) => (Number.isNaN(Date.parse(value)) ? new Date() : new Date(value)).toISOString();
+    const day = (value) => (/^\d{4}-\d{2}-\d{2}$/.test(value) ? value : null);
+    const check = (condition, message) => {
+      if (!condition) throw new Error(message);
+    };
+
+    const { source, subjects, question } = raw;
+    const memo = raw.memo || {};
+    const review = raw.review || {};
+
+    check(/^[\w-]{1,64}$/.test(raw.id), 'id가 올바르지 않습니다.');
+    check(text(source.site).trim(), '출처가 없습니다.');
+    for (const year of Object.keys(SUBJECTS_BY_STANDARD)) {
+      check([...SUBJECTS_BY_STANDARD[year], 'none'].includes(subjects[year]), '과목이 올바르지 않습니다.');
+    }
+    check(isChoice(raw.answer), '정답 번호가 올바르지 않습니다.');
+    check(Object.hasOwn(ERROR_TYPES, raw.errorType), '오답 유형이 올바르지 않습니다.');
+
+    const choices = Array.isArray(question.choices) ? question.choices : [];
+    return {
+      id: raw.id,
+      createdAt: isoDate(raw.createdAt),
+      updatedAt: isoDate(raw.updatedAt),
+      source: { site: source.site, round: text(source.round), number: count(source.number) || null },
+      subjects: { 2026: subjects[2026], 2027: subjects[2027] },
+      unit: text(raw.unit),
+      tags: Array.isArray(raw.tags) ? [...new Set(raw.tags.filter((tag) => text(tag).trim()))] : [],
+      question: {
+        text: text(question.text),
+        choices: [0, 1, 2, 3].map((index) => text(choices[index])),
+        code: question.code
+          ? { language: text(question.code.language), content: text(question.code.content) }
+          : null,
+        image: question.image ? dataUrlToImage(question.image) : null,
+      },
+      answer: raw.answer,
+      myAnswer: isChoice(raw.myAnswer) ? raw.myAnswer : null,
+      errorType: raw.errorType,
+      confusion: raw.errorType === 'confusion' && raw.confusion
+        ? { a: text(raw.confusion.a), b: text(raw.confusion.b) }
+        : null,
+      explanation: text(raw.explanation),
+      memo: { acronym: text(memo.acronym), summary: text(memo.summary) },
+      practical: raw.practical === true,
+      importance: [1, 2, 3].includes(raw.importance) ? raw.importance : 1,
+      review: {
+        count: count(review.count),
+        lastAt: day(review.lastAt),
+        nextAt: day(review.nextAt) || localDate(1),
+        streak: count(review.streak),
+        wrongCount: count(review.wrongCount),
+        graduated: review.graduated === true,
+      },
+    };
+  }
+
+  function parseBackup(json) {
+    let data;
+    try {
+      data = JSON.parse(json);
+    } catch {
+      throw new Error('JSON 파일이 아니거나 파일이 손상되었습니다.');
+    }
+    if (!data || data.app !== BACKUP_APP || !Array.isArray(data.notes)) {
+      throw new Error('이 앱의 백업 파일이 아닙니다.');
+    }
+    if (data.version !== BACKUP_VERSION) throw new Error('지원하지 않는 버전의 백업 파일입니다.');
+
+    const valid = new Map();
+    let invalidCount = 0;
+    for (const raw of data.notes) {
+      try {
+        const note = fromBackupNote(raw);
+        valid.set(note.id, note);
+      } catch (error) {
+        console.warn('가져올 수 없는 항목', error);
+        invalidCount += 1;
+      }
+    }
+    return { imported: [...valid.values()], invalidCount };
+  }
+
+  /** 같은 id를 어떻게 처리할지 묻는다. 'overwrite' | 'skip' | ''(취소) */
+  function askDuplicate(count) {
+    const dialog = $('#duplicate-dialog');
+    $('#duplicate-message').textContent = `이미 등록된 문제 ${count}개가 백업 파일에도 있습니다. 어떻게 할까요?`;
+    dialog.returnValue = '';
+    dialog.showModal();
+    return new Promise((resolve) => {
+      dialog.addEventListener('close', () => resolve(dialog.returnValue), { once: true });
+    });
+  }
+
+  async function importBackup(file) {
+    const result = $('#import-result');
+    result.textContent = '';
+    try {
+      const { imported, invalidCount } = parseBackup(await file.text());
+      const existingIds = new Set((await DB.getAllNotes()).map((note) => note.id));
+      const duplicateCount = imported.filter((note) => existingIds.has(note.id)).length;
+
+      const choice = duplicateCount ? await askDuplicate(duplicateCount) : 'overwrite';
+      if (!choice) {
+        result.textContent = '가져오기를 취소했습니다.';
+        return;
+      }
+
+      const targets = choice === 'skip'
+        ? imported.filter((note) => !existingIds.has(note.id))
+        : imported;
+      if (targets.length) await DB.putNotes(targets);
+      await updateBackupBanner();
+
+      const overwritten = choice === 'skip' ? 0 : duplicateCount;
+      result.textContent = [
+        `새로 추가 ${targets.length - overwritten}개`,
+        overwritten ? `덮어쓰기 ${overwritten}개` : '',
+        choice === 'skip' ? `건너뛰기 ${duplicateCount}개` : '',
+        invalidCount ? `형식 오류로 제외 ${invalidCount}개` : '',
+      ].filter(Boolean).join(' · ');
+    } catch (error) {
+      console.error(error);
+      result.textContent = `가져오지 못했습니다. ${error.message}`;
+    }
+  }
+
+  /** 마지막 백업(없으면 처음 사용한 날) 후 7일이 지나면 안내 배너를 띄운다. */
+  async function updateBackupBanner() {
+    const since = lastBackupAt || (consent && consent.agreedAt);
+    const days = since ? Math.floor((Date.now() - Date.parse(since)) / 86400000) : 0;
+    const isNeeded = days >= BACKUP_REMINDER_DAYS && (await DB.countNotes()) > 0;
+
+    $('#backup-banner').hidden = !isNeeded;
+    $('#backup-banner-text').textContent = lastBackupAt
+      ? `마지막 백업 후 ${days}일이 지났습니다.`
+      : '아직 백업한 적이 없습니다.';
+  }
+
+  function bindBackup() {
+    $('#export-button').addEventListener('click', exportBackup);
+    $('#import-file').addEventListener('change', async (event) => {
+      const [file] = event.target.files;
+      if (file) await importBackup(file);
+      // 같은 파일을 다시 골라도 동작하도록 비운다.
+      event.target.value = '';
+    });
+  }
+
+  // ---------------------------------------------------------------- 다크 모드
+
+  function applyTheme(theme) {
+    const isDark = theme === 'dark';
+    document.documentElement.dataset.theme = theme;
+    const toggle = $('#theme-toggle');
+    toggle.textContent = isDark ? '☀' : '☾';
+    toggle.title = isDark ? '라이트 모드로 전환' : '다크 모드로 전환';
+    toggle.setAttribute('aria-label', toggle.title);
+  }
+
+  // 직접 고른 적이 없으면 기기 설정을 따른다.
+  applyTheme(matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+
+  function bindTheme() {
+    $('#theme-toggle').addEventListener('click', async () => {
+      const theme = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+      applyTheme(theme);
+      try {
+        await DB.setSetting('theme', theme);
+      } catch (error) {
+        reportError('화면 모드를 저장하지 못했습니다.', error);
+      }
+    });
+  }
+
   // ---------------------------------------------------------------- 이용 안내와 설정
 
   const noticeDialog = $('#notice-dialog');
@@ -648,6 +898,9 @@ const App = (() => {
   }
 
   function renderSettings() {
+    $('#backup-status').textContent = lastBackupAt
+      ? `마지막 백업: ${localDate(0, new Date(lastBackupAt))}`
+      : '아직 백업한 적이 없습니다.';
     $('#consent-status').textContent = consent
       ? `${localDate(0, new Date(consent.agreedAt))}에 안내를 확인했습니다.`
       : '아직 안내를 확인하지 않았습니다.';
@@ -690,11 +943,13 @@ const App = (() => {
         }
       } else if (name === 'settings') {
         renderSettings();
+        $('#import-result').textContent = '';
         showView('view-settings', 'settings');
       } else {
         await loadList();
         showView('view-list', 'list');
       }
+      await updateBackupBanner();
     } catch (error) {
       reportError('화면을 불러오지 못했습니다.', error);
     }
@@ -738,6 +993,9 @@ const App = (() => {
       await DB.open();
       consent = (await DB.getSetting('consent')) || null;
       standard = (await DB.getSetting('subjectStandard')) || '2026';
+      lastBackupAt = (await DB.getSetting('lastBackupAt')) || null;
+      const theme = await DB.getSetting('theme');
+      if (theme) applyTheme(theme);
     } catch (error) {
       console.error(error);
       $('#error-detail').textContent = (error && error.message) || '';
@@ -750,6 +1008,8 @@ const App = (() => {
     bindList();
     bindForm();
     bindNotice();
+    bindBackup();
+    bindTheme();
 
     window.addEventListener('hashchange', route);
     await route();

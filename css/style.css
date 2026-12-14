@@ -1,4 +1,4 @@
-/* 색은 모두 변수로 둔다. 다크 모드(4단계)는 이 변수만 다시 정의한다. */
+/* 색은 모두 변수로 둔다. 다크 모드는 이 변수만 다시 정의한다. */
 :root {
   color-scheme: light;
   --bg: #f4f6f8;
@@ -19,6 +19,27 @@
   --notice-border: #e3c565;
   --code-bg: #f0f2f5;
   --mono: Consolas, "D2Coding", Menlo, "Courier New", monospace;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #11161d;
+  --surface: #1a212b;
+  --surface-alt: #27313e;
+  --text: #e6ebf1;
+  --text-muted: #a3afbd;
+  --border: #3d4857;
+  --accent: #7fb0f5;
+  --accent-text: #0f1722;
+  --accent-soft: #1e3450;
+  --danger: #f2928a;
+  --correct: #6fcf97;
+  --correct-soft: #1b3a29;
+  --wrong-soft: #45221f;
+  --star: #e5b454;
+  --notice-bg: #3a3115;
+  --notice-border: #7a6526;
+  --code-bg: #12171e;
 }
 
 *,
@@ -103,6 +124,29 @@ h1, h2, h3, p {
 
 .standard-picker select {
   width: auto;
+}
+
+.theme-toggle {
+  width: 42px;
+  padding: 0;
+  font-size: 1.1rem;
+}
+
+.backup-banner {
+  background: var(--notice-bg);
+  border-bottom: 1px solid var(--notice-border);
+  font-size: 0.9rem;
+}
+
+.banner-inner {
+  max-width: 960px;
+  margin: 0 auto;
+  padding: 10px 16px;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px 16px;
 }
 
 main {
@@ -209,6 +253,20 @@ textarea {
 
 .panel p {
   margin: 8px 0 12px;
+}
+
+.panel + .panel {
+  margin-top: 14px;
+}
+
+.charts .panel + .panel,
+.tiles .panel + .panel {
+  margin-top: 0;
+}
+
+.import-field {
+  display: block;
+  margin-top: 16px;
 }
 
 .hint {
@@ -742,6 +800,13 @@ dialog li + li {
   margin-top: 8px;
 }
 
+.dialog-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 20px;
+}
+
 .toast {
   position: fixed;
   left: 50%;
@@ -756,13 +821,21 @@ dialog li + li {
 
 @media (max-width: 560px) {
   /* 첫 줄: 제목과 과목 기준, 둘째 줄: 메뉴 */
+  .header-inner {
+    gap: 8px;
+  }
+
   .site-title {
-    font-size: 1rem;
+    font-size: 0.95rem;
   }
 
   .site-nav {
     order: 1;
-    width: 100%;
+    flex: 1 0 70%;
+  }
+
+  .theme-toggle {
+    order: 2;
   }
 
   .site-nav a {
