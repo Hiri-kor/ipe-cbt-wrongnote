@@ -115,6 +115,8 @@ const App = (() => {
 
   const subjectName = (note) => SUBJECT_NAMES[note.subjects[standard]];
 
+  const currentSubjectNames = () => SUBJECTS_BY_STANDARD[standard].map((id) => SUBJECT_NAMES[id]);
+
   function refreshSubjectFilter() {
     const previous = filters.subject.value;
     fillSelect(filters.subject, subjectEntries(standard), '전체');
@@ -671,8 +673,13 @@ const App = (() => {
     views[name] = view;
   }
 
-  async function route() {
+  function currentRoute() {
     const [name, id] = location.hash.slice(1).split('/');
+    return { name: name || 'home', id };
+  }
+
+  async function route() {
+    const { name, id } = currentRoute();
     try {
       if (Object.hasOwn(views, name)) {
         await views[name].render();
@@ -722,8 +729,7 @@ const App = (() => {
         reportError('과목 기준을 저장하지 못했습니다.', error);
       }
       // 과목 이름을 보여 주는 다른 화면도 새 기준으로 다시 그린다.
-      const [name] = location.hash.slice(1).split('/');
-      if (Object.hasOwn(views, name)) await route();
+      if (Object.hasOwn(views, currentRoute().name)) await route();
     });
   }
 
@@ -754,6 +760,7 @@ const App = (() => {
   document.addEventListener('DOMContentLoaded', start);
 
   return {
+    ERROR_TYPES,
     $,
     el,
     toast,
@@ -761,6 +768,8 @@ const App = (() => {
     localDate,
     sourceText,
     subjectName,
+    currentSubjectNames,
+    totalWrongCount,
     isDue,
     choiceText,
     createQuestion,
