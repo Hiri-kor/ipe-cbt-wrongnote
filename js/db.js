@@ -29,6 +29,11 @@ const DB = (() => {
   const NOTES = 'notes';
   const SETTINGS = 'settings';
 
+  // Safari의 시크릿 모드는 이미지 저장을 거부하면서 오류 정보를 주지 않는다.
+  const unknownError = () => new Error(
+    '브라우저가 저장을 거부했습니다. 시크릿 모드라면 이미지가 저장되지 않을 수 있으니 일반 모드에서 사용해 주세요.',
+  );
+
   let dbPromise = null;
 
   function open() {
@@ -75,8 +80,8 @@ const DB = (() => {
       const tx = db.transaction(storeName, mode);
       const request = makeRequest(tx.objectStore(storeName));
       tx.oncomplete = () => resolve(request.result);
-      tx.onerror = () => reject(tx.error);
-      tx.onabort = () => reject(tx.error || new Error('저장 작업이 중단되었습니다.'));
+      tx.onerror = () => reject(tx.error || unknownError());
+      tx.onabort = () => reject(tx.error || unknownError());
     });
   }
 

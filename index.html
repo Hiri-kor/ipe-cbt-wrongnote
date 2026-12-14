@@ -267,6 +267,7 @@
 
         <div class="form-actions">
           <button type="submit" class="btn btn-primary" id="form-submit">저장</button>
+          <button type="submit" class="btn" id="form-submit-next">저장하고 계속 등록</button>
           <button type="button" class="btn" id="form-cancel">취소</button>
         </div>
       </form>
@@ -322,9 +323,11 @@
   <dialog id="duplicate-dialog" aria-labelledby="duplicate-title">
     <h2 id="duplicate-title">같은 문제가 있습니다</h2>
     <p id="duplicate-message"></p>
+    <p class="hint">"모두 덮어쓰기"를 고르면 복습 기록도 백업 시점으로 돌아갑니다.</p>
     <form method="dialog" class="dialog-actions">
-      <button class="btn btn-primary" value="skip">건너뛰기</button>
-      <button class="btn" value="overwrite">덮어쓰기</button>
+      <button class="btn btn-primary" value="newer">더 최근 기록만 반영</button>
+      <button class="btn" value="overwrite">모두 덮어쓰기</button>
+      <button class="btn" value="skip">모두 건너뛰기</button>
       <button class="btn" value="">취소</button>
     </form>
   </dialog>

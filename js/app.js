@@ -52,14 +52,14 @@ const App = (() => {
   }
 
   let toastTimer = 0;
-  function toast(message) {
+  function toast(message, duration = 3000) {
     const box = $('#toast');
     box.textContent = message;
     box.hidden = false;
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => {
       box.hidden = true;
-    }, 3000);
+    }, duration);
   }
 
   function reportError(message, error) {
@@ -67,7 +67,7 @@ const App = (() => {
     const detail = error && error.name === 'QuotaExceededError'
       ? '브라우저 저장 공간이 부족합니다.'
       : (error && error.message) || '';
-    toast(`${message} ${detail}`.trim());
+    toast(`${message} ${detail}`.trim(), 6000);
   }
 
   /** 틀린 문제로 등록했으면 그 자체를 1회로 세고, 다시 풀기에서 틀린 횟수를 더한다. */
@@ -244,6 +244,12 @@ const App = (() => {
     });
     deleteButton.addEventListener('click', () => removeNote(note));
 
+    let restoreButton = null;
+    if (note.review.graduated) {
+      restoreButton = el('button', { type: 'button', className: 'btn btn-small', textContent: '졸업 취소' });
+      restoreButton.addEventListener('click', () => cancelGraduation(note.id));
+    }
+
     return el('article', { className: 'note-card' },
       el('p', { className: 'note-source', textContent: `출처: ${sourceText(note.source)}` }),
       el('p', { className: 'note-title', textContent: title }),
@@ -257,7 +263,7 @@ const App = (() => {
         ...note.tags.map((tag) => badge(`#${tag}`, 'badge-tag'))),
       el('p', { className: 'note-review', textContent: reviewText }),
       details,
-      el('div', { className: 'note-actions' }, editLink, deleteButton));
+      el('div', { className: 'note-actions' }, restoreButton, editLink, deleteButton));
   }
 
   const section = (heading, ...content) =>
@@ -321,6 +327,21 @@ const App = (() => {
       ...createExplanation(note));
   }
 
+  /** 졸업한 문제를 오늘 복습할 문제로 되돌린다. 복습·오답 횟수는 그대로 둔다. */
+  async function cancelGraduation(id) {
+    try {
+      const note = await DB.getNote(id);
+      if (note) {
+        const review = { ...note.review, graduated: false, streak: 0, nextAt: localDate() };
+        await DB.putNote({ ...note, updatedAt: new Date().toISOString(), review });
+        toast('졸업을 취소했습니다. 오늘 복습할 문제에 들어갑니다.');
+      }
+      await loadList();
+    } catch (error) {
+      reportError('졸업을 취소하지 못했습니다.', error);
+    }
+  }
+
   async function removeNote(note) {
     const label = note.question.text.slice(0, 40) || sourceText(note.source);
     if (!confirm(`이 오답을 삭제할까요? 되돌릴 수 없습니다.\n\n${label}`)) return;
@@ -344,14 +365,90 @@ const App = (() => {
    * loaded: 폼에 내용이 채워져 있는지, id: 수정 중인 문제(null이면 신규)
    * dirty: 저장하지 않은 변경이 있는지, image: 첨부 이미지
    * autoSubject: 자동으로 채운 과목 칸 이름(사용자가 직접 고르면 null)
+   * restored: 임시 저장에서 되살린 뒤 아직 사용자에게 알리지 않았는지
    */
-  const formState = { loaded: false, id: null, dirty: false, image: null, autoSubject: null };
+  const formState = {
+    loaded: false, id: null, dirty: false, image: null, autoSubject: null, restored: false,
+  };
   let previewUrl = null;
 
+  // 휴대폰 브라우저가 탭을 닫아도 작성 중인 내용이 남도록 IndexedDB에 임시 저장한다.
+  const DRAFT_DELAY = 500;
+  let draftTimer = 0;
+
+  const draftFieldNames = () =>
+    new Set([...fields].map((field) => field.name).filter((name) => name && name !== 'image'));
+
+  function markDirty() {
+    formState.dirty = true;
+    clearTimeout(draftTimer);
+    draftTimer = setTimeout(saveDraft, DRAFT_DELAY);
+  }
+
+  async function saveDraft() {
+    clearTimeout(draftTimer);
+    draftTimer = 0;
+    const values = {};
+    for (const name of draftFieldNames()) {
+      values[name] = name === 'practical' ? fields.practical.checked : fields[name].value;
+    }
+    const draft = { id: formState.id, values, image: formState.image };
+    try {
+      await DB.setSetting('draft', draft);
+    } catch (error) {
+      console.warn('임시 저장 실패, 이미지 없이 다시 시도', error);
+      // 그사이 저장하거나 버린 내용을 되살리지 않도록 아직 작성 중일 때만 다시 시도한다.
+      if (draft.image && formState.dirty) {
+        await DB.setSetting('draft', { ...draft, image: null }).catch(console.warn);
+      }
+    }
+  }
+
+  /** 지난번에 저장하지 못하고 닫힌 작성 내용을 폼에 되살린다. */
+  async function restoreDraft() {
+    const draft = await DB.getSetting('draft');
+    if (!draft) return;
+
+    fillForm(null);
+    ensureLanguageOption(draft.values.codeLanguage);
+    for (const name of draftFieldNames()) {
+      if (name === 'practical') fields.practical.checked = draft.values.practical === true;
+      else if (name in draft.values) fields[name].value = draft.values[name];
+    }
+    setImage(draft.image);
+    syncConditionalFields();
+
+    // 수정하던 문제가 그사이 삭제되었으면 새 문제로 이어서 쓴다.
+    const exists = draft.id && await DB.getNote(draft.id);
+    formState.id = exists ? draft.id : null;
+    formState.loaded = true;
+    formState.dirty = true;
+    formState.restored = true;
+    setFormMode(Boolean(exists));
+  }
+
   function discardForm() {
+    clearTimeout(draftTimer);
+    draftTimer = 0;
     formState.loaded = false;
     formState.id = null;
     formState.dirty = false;
+    formState.restored = false;
+    DB.setSetting('draft', null).catch((error) => console.warn('임시 저장 삭제 실패', error));
+  }
+
+  function setFormMode(isEdit) {
+    $('#form-title').textContent = isEdit ? '오답 수정' : '오답 등록';
+    $('#form-submit').textContent = isEdit ? '수정 저장' : '저장';
+    $('#form-submit-next').hidden = isEdit;
+  }
+
+  /** 목록에 없는 언어의 코드를 가져온 경우에도 수정할 때 코드가 지워지지 않게 한다. */
+  function ensureLanguageOption(language) {
+    const select = fields.codeLanguage;
+    if (language && ![...select.options].some((option) => option.value === language)) {
+      select.add(new Option(language, language));
+    }
   }
 
   function setImage(image) {
@@ -394,6 +491,7 @@ const App = (() => {
       note.question.choices.forEach((choice, index) => {
         fields[`choice${index + 1}`].value = choice;
       });
+      ensureLanguageOption(note.question.code && note.question.code.language);
       fields.codeLanguage.value = note.question.code ? note.question.code.language : '';
       fields.codeContent.value = note.question.code ? note.question.code.content : '';
       fields.answer.value = note.answer;
@@ -410,24 +508,32 @@ const App = (() => {
 
     setImage(note ? note.question.image : null);
     syncConditionalFields();
-    $('#form-title').textContent = note ? '오답 수정' : '오답 등록';
-    $('#form-submit').textContent = note ? '수정 저장' : '저장';
+    setFormMode(Boolean(note));
   }
 
-  /** 폼 화면을 연다. 열지 않고 다른 화면으로 보냈으면 false를 돌려준다. */
-  async function openForm(id) {
+  /**
+   * 폼 화면을 연다. 열지 않고 다른 화면으로 보냈으면 false를 돌려준다.
+   * isCurrent: 불러오는 동안 사용자가 다른 화면으로 옮기지 않았는지 확인하는 함수
+   */
+  async function openForm(id, isCurrent) {
     if (formState.loaded && formState.dirty) {
       // 작성 중이던 폼으로 돌아온 경우에는 내용을 그대로 둔다.
-      if (formState.id === id) return true;
+      if (formState.id === id) {
+        if (formState.restored) toast('저장하지 않은 작성 내용을 불러왔습니다.');
+        formState.restored = false;
+        return true;
+      }
       if (!confirm('저장하지 않은 작성 내용이 있습니다. 버리고 이동할까요?')) {
         location.replace(formState.id ? `#edit/${formState.id}` : '#new');
         return false;
       }
+      discardForm();
     }
 
     let note = null;
     if (id) {
       note = await DB.getNote(id);
+      if (!isCurrent()) return false;
       if (!note) {
         discardForm();
         toast('해당 오답을 찾을 수 없습니다.');
@@ -542,20 +648,38 @@ const App = (() => {
       return;
     }
 
-    const submitButton = $('#form-submit');
-    submitButton.disabled = true;
+    const keepsGoing = event.submitter === $('#form-submit-next');
+    const buttons = [$('#form-submit'), $('#form-submit-next')];
+    buttons.forEach((button) => { button.disabled = true; });
     try {
       // 복습 기록이 그사이 바뀌었을 수 있으므로 저장 직전에 다시 읽는다.
       const existing = formState.id ? await DB.getNote(formState.id) : null;
       await DB.putNote(buildNote(existing));
       discardForm();
-      toast(existing ? '수정했습니다.' : '등록했습니다.');
-      location.hash = '#list';
+      if (keepsGoing) {
+        prepareNextNote();
+        toast('등록했습니다. 다음 문제를 입력하세요.');
+      } else {
+        toast(existing ? '수정했습니다.' : '등록했습니다.');
+        location.hash = '#list';
+      }
     } catch (error) {
       reportError('저장하지 못했습니다.', error);
     } finally {
-      submitButton.disabled = false;
+      buttons.forEach((button) => { button.disabled = false; });
     }
+  }
+
+  /** 출처와 회차만 남기고 폼을 비워 같은 회차의 다음 문제를 바로 입력하게 한다. */
+  function prepareNextNote() {
+    const site = fields.sourceSite.value;
+    const round = fields.sourceRound.value;
+    fillForm(null);
+    fields.sourceSite.value = site;
+    fields.sourceRound.value = round;
+    formState.loaded = true;
+    window.scrollTo(0, 0);
+    fields.sourceNumber.focus();
   }
 
   /** 한쪽 기준의 과목을 고르면, 비어 있거나 자동으로 채운 다른 쪽을 같은 과목으로 맞춘다. */
@@ -581,7 +705,7 @@ const App = (() => {
 
     form.addEventListener('submit', submitForm);
     form.addEventListener('input', () => {
-      formState.dirty = true;
+      markDirty();
       clearValidity();
       syncConditionalFields();
     });
@@ -607,7 +731,7 @@ const App = (() => {
 
     $('#image-remove').addEventListener('click', () => {
       setImage(null);
-      formState.dirty = true;
+      markDirty();
     });
 
     $('#form-cancel').addEventListener('click', () => {
@@ -616,8 +740,12 @@ const App = (() => {
       location.hash = '#list';
     });
 
+    // 다른 앱으로 넘어가거나 탭을 닫기 직전에 남은 변경을 바로 임시 저장한다.
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden' && draftTimer) saveDraft();
+    });
     window.addEventListener('beforeunload', (event) => {
-      if (formState.dirty) event.preventDefault();
+      if (draftTimer) event.preventDefault();
     });
   }
 
@@ -728,7 +856,7 @@ const App = (() => {
         text: text(question.text),
         choices: [0, 1, 2, 3].map((index) => text(choices[index])),
         code: question.code
-          ? { language: text(question.code.language), content: text(question.code.content) }
+          ? { language: text(question.code.language) || '기타', content: text(question.code.content) }
           : null,
         image: question.image ? dataUrlToImage(question.image) : null,
       },
@@ -779,7 +907,13 @@ const App = (() => {
     return { imported: [...valid.values()], invalidCount };
   }
 
-  /** 같은 id를 어떻게 처리할지 묻는다. 'overwrite' | 'skip' | ''(취소) */
+  /** 수정하거나 복습하면 updatedAt이 바뀐다. 같으면 복습을 더 많이 한 쪽을 최근으로 본다. */
+  function isNewer(note, other) {
+    if (note.updatedAt !== other.updatedAt) return note.updatedAt > other.updatedAt;
+    return note.review.count > other.review.count;
+  }
+
+  /** 같은 id를 어떻게 처리할지 묻는다. 'newer' | 'overwrite' | 'skip' | ''(취소) */
   function askDuplicate(count) {
     const dialog = $('#duplicate-dialog');
     $('#duplicate-message').textContent = `이미 등록된 문제 ${count}개가 백업 파일에도 있습니다. 어떻게 할까요?`;
@@ -795,8 +929,8 @@ const App = (() => {
     result.textContent = '';
     try {
       const { imported, invalidCount } = parseBackup(await file.text());
-      const existingIds = new Set((await DB.getAllNotes()).map((note) => note.id));
-      const duplicateCount = imported.filter((note) => existingIds.has(note.id)).length;
+      const existing = new Map((await DB.getAllNotes()).map((note) => [note.id, note]));
+      const duplicateCount = imported.filter((note) => existing.has(note.id)).length;
 
       const choice = duplicateCount ? await askDuplicate(duplicateCount) : 'overwrite';
       if (!choice) {
@@ -804,17 +938,19 @@ const App = (() => {
         return;
       }
 
-      const targets = choice === 'skip'
-        ? imported.filter((note) => !existingIds.has(note.id))
-        : imported;
+      const targets = imported.filter((note) => {
+        if (!existing.has(note.id) || choice === 'overwrite') return true;
+        return choice === 'newer' && isNewer(note, existing.get(note.id));
+      });
       if (targets.length) await DB.putNotes(targets);
       await updateBackupBanner();
 
-      const overwritten = choice === 'skip' ? 0 : duplicateCount;
+      const overwritten = targets.filter((note) => existing.has(note.id)).length;
+      const skipped = duplicateCount - overwritten;
       result.textContent = [
         `새로 추가 ${targets.length - overwritten}개`,
         overwritten ? `덮어쓰기 ${overwritten}개` : '',
-        choice === 'skip' ? `건너뛰기 ${duplicateCount}개` : '',
+        skipped ? `건너뛰기 ${skipped}개` : '',
         invalidCount ? `형식 오류로 제외 ${invalidCount}개` : '',
       ].filter(Boolean).join(' · ');
     } catch (error) {
@@ -931,14 +1067,20 @@ const App = (() => {
     return { name: name || 'home', id };
   }
 
+  let routeCount = 0;
+
   async function route() {
     const { name, id } = currentRoute();
+    // 불러오는 동안 다른 화면으로 옮겼다면, 늦게 끝난 이전 화면은 표시하지 않는다.
+    routeCount += 1;
+    const ticket = routeCount;
+    const isCurrent = () => ticket === routeCount;
     try {
       if (Object.hasOwn(views, name)) {
         await views[name].render();
-        showView(views[name].sectionId, name);
+        if (isCurrent()) showView(views[name].sectionId, name);
       } else if (name === 'new' || (name === 'edit' && id)) {
-        if (await openForm(name === 'edit' ? id : null)) {
+        if (await openForm(name === 'edit' ? id : null, isCurrent) && isCurrent()) {
           showView('view-form', name === 'new' ? 'new' : 'list');
         }
       } else if (name === 'settings') {
@@ -947,7 +1089,7 @@ const App = (() => {
         showView('view-settings', 'settings');
       } else {
         await loadList();
-        showView('view-list', 'list');
+        if (isCurrent()) showView('view-list', 'list');
       }
       await updateBackupBanner();
     } catch (error) {
@@ -1010,6 +1152,12 @@ const App = (() => {
     bindNotice();
     bindBackup();
     bindTheme();
+
+    try {
+      await restoreDraft();
+    } catch (error) {
+      reportError('작성 중이던 내용을 불러오지 못했습니다.', error);
+    }
 
     window.addEventListener('hashchange', route);
     await route();

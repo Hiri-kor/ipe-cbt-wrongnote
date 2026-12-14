@@ -17,6 +17,9 @@
   let session = null;
   let imageUrls = [];
 
+  // 시작 화면에서 고른 조건. 복습을 마치고 돌아와도 유지한다.
+  const setup = { scope: 'due', subject: '', practicalOnly: false };
+
   const container = $('#review-content');
 
   /**
@@ -56,43 +59,89 @@
       .filter((note) => !note.review.graduated)
       .sort((a, b) => a.review.nextAt.localeCompare(b.review.nextAt)
         || a.createdAt.localeCompare(b.createdAt));
-    const due = active.filter(App.isDue);
 
-    const scopeOption = (value, label, list, checked) => el('label', { className: 'check' },
-      el('input', {
-        type: 'radio', name: 'reviewScope', value, checked, disabled: list.length === 0,
-      }),
-      el('span', { textContent: `${label} (${list.length}개)` }));
+    if (active.length === 0) {
+      show(el('p', { className: 'empty', textContent: '복습할 문제가 없습니다. 먼저 오답을 등록해 주세요.' }));
+      return;
+    }
 
+    const subjects = [...new Set([...App.currentSubjectNames(), ...active.map(App.subjectName)])];
+    if (!subjects.includes(setup.subject)) setup.subject = '';
+
+    const subjectSelect = el('select', {}, new Option('전체 과목', ''),
+      ...subjects.map((name) => new Option(name, name)));
+    subjectSelect.value = setup.subject;
+    const practicalBox = el('input', { type: 'checkbox', checked: setup.practicalOnly });
+
+    const createScope = (value, label) => {
+      const input = el('input', { type: 'radio', name: 'reviewScope', value });
+      const text = el('span');
+      input.addEventListener('change', () => { setup.scope = value; });
+      return { value, label, input, text, node: el('label', { className: 'check' }, input, text) };
+    };
+    const scopes = [
+      createScope('due', '오늘 복습할 문제'),
+      createScope('all', '졸업하지 않은 문제 전체'),
+    ];
+
+    let lists = {};
     const start = (mode) => {
-      const scope = container.querySelector('[name=reviewScope]:checked').value;
-      const list = scope === 'due' ? due : active;
-      session = { mode, ids: list.map((note) => note.id), index: 0, results: new Map() };
+      const { value } = scopes.find((scope) => scope.input.checked);
+      session = { mode, ids: lists[value].map((note) => note.id), index: 0, results: new Map() };
       renderCurrent();
     };
 
-    const modeButton = (mode, description) => {
+    const modeButtons = [
+      ['answer', '문제와 정답·해설을 한 번에 봅니다. 복습 기록은 바뀌지 않습니다.'],
+      ['retry', '보기를 고르면 바로 채점하고, 결과에 따라 다음 복습일을 정합니다.'],
+    ].map(([mode, description]) => {
       const node = button('', 'mode-button', () => start(mode));
       node.append(el('strong', { textContent: MODES[mode] }), el('span', { textContent: description }));
-      node.disabled = active.length === 0;
       return node;
+    });
+    const emptyMessage = el('p', { className: 'empty', textContent: '조건에 맞는 문제가 없습니다.' });
+
+    /** 고른 조건에 맞춰 문제 수와 버튼 상태를 갱신한다. */
+    const update = () => {
+      const all = active.filter((note) =>
+        (!setup.subject || App.subjectName(note) === setup.subject)
+        && (!setup.practicalOnly || note.practical));
+      lists = { all, due: all.filter(App.isDue) };
+
+      // 오늘 복습할 문제가 없으면 전체를 대신 골라 둔다.
+      const selected = lists.due.length === 0 ? 'all' : setup.scope;
+      for (const { value, label, input, text } of scopes) {
+        text.textContent = `${label} (${lists[value].length}개)`;
+        input.disabled = lists[value].length === 0;
+        input.checked = value === selected;
+      }
+      modeButtons.forEach((node) => { node.disabled = all.length === 0; });
+      emptyMessage.hidden = all.length > 0;
     };
+
+    subjectSelect.addEventListener('change', () => {
+      setup.subject = subjectSelect.value;
+      update();
+    });
+    practicalBox.addEventListener('change', () => {
+      setup.practicalOnly = practicalBox.checked;
+      update();
+    });
+    update();
 
     show(
       el('fieldset', {},
         el('legend', { textContent: '복습할 문제' }),
-        scopeOption('due', '오늘 복습할 문제', due, due.length > 0),
-        scopeOption('all', '졸업하지 않은 문제 전체', active, due.length === 0),
+        el('div', { className: 'review-filters' },
+          el('label', {}, el('span', { textContent: '과목' }), subjectSelect),
+          el('label', { className: 'check' }, practicalBox, el('span', { textContent: '실기 연계만' }))),
+        ...scopes.map((scope) => scope.node),
         el('p', {
           className: 'hint',
           textContent: '예정일 전에 미리 푼 문제는 맞혀도 졸업 횟수에 넣지 않습니다.',
         })),
-      el('div', { className: 'mode-buttons' },
-        modeButton('answer', '문제와 정답·해설을 한 번에 봅니다. 복습 기록은 바뀌지 않습니다.'),
-        modeButton('retry', '보기를 고르면 바로 채점하고, 결과에 따라 다음 복습일을 정합니다.')),
-      active.length === 0
-        ? el('p', { className: 'empty', textContent: '복습할 문제가 없습니다. 먼저 오답을 등록해 주세요.' })
-        : null);
+      emptyMessage,
+      el('div', { className: 'mode-buttons' }, ...modeButtons));
   }
 
   // ---------------------------------------------------------------- 문제 화면
@@ -195,7 +244,7 @@
         const correct = chosen === note.answer;
         const isEarly = !App.isDue(note);
         const review = nextReview(note.review, correct, isEarly);
-        await DB.putNote({ ...note, review });
+        await DB.putNote({ ...note, updatedAt: new Date().toISOString(), review });
         current.results.set(id, { chosen, correct, isEarly, review });
       } else {
         App.toast('삭제된 문제라서 건너뜁니다.');

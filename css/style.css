@@ -705,10 +705,22 @@ fieldset .importance label > span {
 
 .form-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
 }
 
 /* ---------- 복습 ---------- */
+
+.review-filters {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 12px;
+  align-items: end;
+}
+
+.review-filters .check {
+  min-height: 42px;
+}
 
 .review-content {
   display: grid;
