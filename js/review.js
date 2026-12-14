@@ -12,13 +12,13 @@
 
   /**
    * 진행 중인 복습. 다른 화면에 다녀와도 이어서 할 수 있도록 메모리에 둔다.
-   * { mode, ids, index, results: Map<id, { chosen, correct, isEarly, review }> }
+   * { mode, shuffles, orders: Map<id, 보기 순서>, ids, index, results: Map<id, { chosen, correct, isEarly, review }> }
    */
   let session = null;
   let imageUrls = [];
 
   // 시작 화면에서 고른 조건. 복습을 마치고 돌아와도 유지한다.
-  const setup = { scope: 'due', subject: '', practicalOnly: false };
+  const setup = { scope: 'due', subject: '', practicalOnly: false, shuffles: true };
 
   const container = $('#review-content');
 
@@ -40,6 +40,22 @@
       wrongCount: review.wrongCount + (isCorrect ? 0 : 1),
       graduated: streak >= GRADUATION_STREAK,
     };
+  }
+
+  /** 이번 복습에서 보여 줄 보기 순서. 같은 문제에는 같은 순서를 쓴다. */
+  function choiceOrder(note) {
+    const original = [0, 1, 2, 3];
+    // 보기가 이미지 안에만 있으면 섞을 수 없다.
+    if (!session.shuffles || note.question.choices.some((choice) => !choice)) return original;
+    if (!session.orders.has(note.id)) {
+      const order = [...original];
+      for (let i = order.length - 1; i > 0; i -= 1) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [order[i], order[j]] = [order[j], order[i]];
+      }
+      session.orders.set(note.id, order);
+    }
+    return session.orders.get(note.id);
   }
 
   function show(...nodes) {
@@ -71,6 +87,8 @@
     const subjectSelect = el('select', {}, new Option('전체 과목', ''),
       ...subjects.map((name) => new Option(name, name)));
     subjectSelect.value = setup.subject;
+    const shuffleBox = el('input', { type: 'checkbox', checked: setup.shuffles });
+    shuffleBox.addEventListener('change', () => { setup.shuffles = shuffleBox.checked; });
     const practicalBox = el('input', { type: 'checkbox', checked: setup.practicalOnly });
 
     const createScope = (value, label) => {
@@ -87,7 +105,14 @@
     let lists = {};
     const start = (mode) => {
       const { value } = scopes.find((scope) => scope.input.checked);
-      session = { mode, ids: lists[value].map((note) => note.id), index: 0, results: new Map() };
+      session = {
+        mode,
+        shuffles: mode === 'retry' && setup.shuffles,
+        orders: new Map(),
+        ids: lists[value].map((note) => note.id),
+        index: 0,
+        results: new Map(),
+      };
       renderCurrent();
     };
 
@@ -136,6 +161,8 @@
           el('label', {}, el('span', { textContent: '과목' }), subjectSelect),
           el('label', { className: 'check' }, practicalBox, el('span', { textContent: '실기 연계만' }))),
         ...scopes.map((scope) => scope.node),
+        el('label', { className: 'check' }, shuffleBox,
+          el('span', { textContent: '다시 풀 때 보기 순서 섞기' })),
         el('p', {
           className: 'hint',
           textContent: '예정일 전에 미리 푼 문제는 맞혀도 졸업 횟수에 넣지 않습니다.',
@@ -197,7 +224,7 @@
       if (result) card.append(createResult(result));
       card.append(
         isRetry
-          ? App.createChoices(note, result.chosen, '이번 선택')
+          ? App.createChoices(note, result.chosen, '이번 선택', choiceOrder(note))
           : App.createChoices(note, note.myAnswer, '내 선택'),
         ...App.createExplanation(note));
     } else {
@@ -227,8 +254,9 @@
 
   function createChoiceButtons(note) {
     const group = el('div', { className: 'choice-list' });
-    note.question.choices.forEach((choice, index) => {
-      group.append(button(App.choiceText(choice, index), 'choice-button', () => grade(note.id, index + 1, group)));
+    choiceOrder(note).forEach((original, position) => {
+      group.append(button(App.choiceText(note.question.choices[original], position), 'choice-button',
+        () => grade(note.id, original + 1, group)));
     });
     return group;
   }

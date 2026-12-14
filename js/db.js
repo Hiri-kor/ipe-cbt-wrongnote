@@ -91,11 +91,16 @@ const DB = (() => {
     getAllNotes: () => run(NOTES, 'readonly', (store) => store.getAll()),
     getNote: (id) => run(NOTES, 'readonly', (store) => store.get(id)),
     putNote: (note) => run(NOTES, 'readwrite', (store) => store.put(note)),
-    countNotes: () => run(NOTES, 'readonly', (store) => store.count()),
-
     /** 여러 건을 한 트랜잭션으로 저장한다. 하나라도 실패하면 모두 취소된다. */
     putNotes: (notes) => run(NOTES, 'readwrite', (store) => {
       const requests = notes.map((note) => store.put(note));
+      return requests[requests.length - 1];
+    }),
+
+    getAllNoteIds: () => run(NOTES, 'readonly', (store) => store.getAllKeys()),
+
+    deleteNotes: (ids) => run(NOTES, 'readwrite', (store) => {
+      const requests = ids.map((id) => store.delete(id));
       return requests[requests.length - 1];
     }),
 

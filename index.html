@@ -186,7 +186,10 @@
           </label>
           <div id="image-preview" class="image-preview" hidden>
             <img alt="첨부한 이미지 미리보기">
-            <button type="button" class="btn btn-small" id="image-remove">이미지 제거</button>
+            <div>
+              <p class="hint" id="image-size"></p>
+              <button type="button" class="btn btn-small" id="image-remove">이미지 제거</button>
+            </div>
           </div>
 
           <div class="choices-input">
@@ -291,6 +294,19 @@
           <input type="file" id="import-file" accept=".json,application/json">
         </label>
         <p id="import-result" role="status"></p>
+      </div>
+      <div class="panel">
+        <h3>예시 문제</h3>
+        <p id="sample-status"></p>
+        <div class="button-row">
+          <button type="button" class="btn" id="sample-load">예시 문제 불러오기</button>
+          <button type="button" class="btn btn-danger" id="sample-delete">예시 문제 모두 지우기</button>
+        </div>
+      </div>
+      <div class="panel">
+        <h3>저장 공간 보호</h3>
+        <p id="storage-status"></p>
+        <button type="button" class="btn" id="protect-button">보호 요청하기</button>
       </div>
       <div class="panel">
         <h3>이용 안내</h3>

@@ -105,6 +105,8 @@
     const dueCount = notes.filter(App.isDue).length;
     const graduatedCount = notes.filter((note) => note.review.graduated).length;
 
+    const sampleCount = notes.filter((note) => App.isSample(note.id)).length;
+
     const tiles = el('div', { className: 'tiles' },
       createTile('오늘 복습할 문제', dueCount, dueCount
         ? el('a', { className: 'btn btn-primary btn-small', href: '#review', textContent: '복습하기' })
@@ -123,7 +125,13 @@
     const unclassified = notes.length - subjects.reduce((sum, row) => sum + row.value, 0);
     const tags = tagRows(notes);
 
-    $('#home-content').replaceChildren(tiles, el('div', { className: 'charts' },
+    const sampleNotice = sampleCount
+      ? el('p', { className: 'hint' },
+        `예시 문제 ${sampleCount}개가 통계에 포함되어 있습니다. `,
+        el('a', { href: '#settings', textContent: '설정에서 지우기' }))
+      : '';
+
+    $('#home-content').replaceChildren(tiles, sampleNotice, el('div', { className: 'charts' },
       createPanel('과목별 오답 수',
         `등록한 문제 수 기준, 졸업 포함${unclassified ? ` · 이 기준에 없는 문제 ${unclassified}개 제외` : ''}`,
         createBarChart(subjects)),

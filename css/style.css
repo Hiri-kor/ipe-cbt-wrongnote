@@ -264,6 +264,12 @@ textarea {
   margin-top: 0;
 }
 
+.button-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 .import-field {
   display: block;
   margin-top: 16px;
@@ -272,6 +278,10 @@ textarea {
 .hint {
   color: var(--text-muted);
   font-size: 0.85rem;
+}
+
+.hint a {
+  color: var(--accent);
 }
 
 .notice {
@@ -581,6 +591,12 @@ textarea {
   background: var(--wrong-soft);
 }
 
+.choice-original {
+  margin-left: 8px;
+  font-size: 0.8rem;
+  color: var(--text-muted);
+}
+
 .choice-mark {
   margin-left: 8px;
   font-size: 0.8rem;
@@ -824,6 +840,7 @@ dialog li + li {
   left: 50%;
   bottom: 24px;
   transform: translateX(-50%);
+  width: max-content;
   max-width: calc(100vw - 32px);
   padding: 10px 18px;
   border-radius: 6px;

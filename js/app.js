@@ -292,15 +292,20 @@ const App = (() => {
     return parts;
   }
 
-  /** 정답과 고른 번호를 표시한 보기 목록. */
-  function createChoices(note, chosen, chosenLabel) {
-    const choices = note.question.choices.map((choice, index) => {
-      const number = index + 1;
+  /**
+   * 정답과 고른 번호를 표시한 보기 목록.
+   * order: 보기를 섞어 보여 줄 때의 순서(원래 위치의 배열). 섞으면 원래 번호도 함께 적는다.
+   */
+  function createChoices(note, chosen, chosenLabel, order = [0, 1, 2, 3]) {
+    const isShuffled = order.some((original, position) => original !== position);
+    const choices = order.map((original, position) => {
+      const number = original + 1;
       const isAnswer = number === note.answer;
       const isMine = number === chosen;
       const marks = [isAnswer ? '정답' : '', isMine ? chosenLabel : ''].filter(Boolean).join(' · ');
-      const item = el('li', {}, choiceText(choice, index),
-        marks ? el('span', { className: 'choice-mark', textContent: marks }) : null);
+      const item = el('li', {}, choiceText(note.question.choices[original], position),
+        marks ? el('span', { className: 'choice-mark', textContent: marks }) : null,
+        isShuffled ? el('span', { className: 'choice-original', textContent: `원래 ${number}번` }) : null);
       item.classList.toggle('is-answer', isAnswer);
       item.classList.toggle('is-mine', isMine);
       return item;
@@ -451,7 +456,74 @@ const App = (() => {
     }
   }
 
+  // 사진을 그대로 넣으면 저장 공간과 백업 파일이 금세 커지므로 줄여서 저장한다.
+  const IMAGE_KEEP_BYTES = 300 * 1024;
+  const IMAGE_MAX_WIDTH = 1600;
+  const IMAGE_MAX_PIXELS = 12e6;
+  const IMAGE_QUALITY = 0.85;
+
+  let imageTicket = 0;
+  let imageTask = Promise.resolve();
+
+  const formatSize = (bytes) => (bytes >= 1024 * 1024
+    ? `${(bytes / 1024 / 1024).toFixed(1)}MB`
+    : `${Math.max(1, Math.round(bytes / 1024))}KB`);
+
+  /** 크기를 줄인 이미지를 돌려준다. 줄여도 작아지지 않으면 원본을 그대로 쓴다. */
+  async function shrinkImage(file) {
+    const url = URL.createObjectURL(file);
+    try {
+      const picture = new Image();
+      picture.src = url;
+      await picture.decode();
+
+      // 움직이는 GIF와 벡터 이미지는 다시 그리면 망가지므로 그대로 둔다.
+      if (file.size <= IMAGE_KEEP_BYTES || /gif|svg/.test(file.type)) return file;
+
+      // 세로로 긴 캡처의 글자가 뭉개지지 않도록 긴 변이 아니라 폭을 기준으로 줄인다.
+      const { naturalWidth: width, naturalHeight: height } = picture;
+      const scale = Math.min(1, IMAGE_MAX_WIDTH / width, Math.sqrt(IMAGE_MAX_PIXELS / (width * height)));
+      const canvas = el('canvas', {
+        width: Math.max(1, Math.round(width * scale)),
+        height: Math.max(1, Math.round(height * scale)),
+      });
+      const context = canvas.getContext('2d');
+      // JPEG는 투명색이 없어 검게 변하므로 흰 바탕을 먼저 칠한다.
+      context.fillStyle = '#fff';
+      context.fillRect(0, 0, canvas.width, canvas.height);
+      context.drawImage(picture, 0, 0, canvas.width, canvas.height);
+      const blob = await new Promise((resolve) => {
+        canvas.toBlob(resolve, 'image/jpeg', IMAGE_QUALITY);
+      });
+      return blob && blob.size < file.size ? blob : file;
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  }
+
+  async function attachImage(file) {
+    imageTicket += 1;
+    const ticket = imageTicket;
+    try {
+      const blob = await shrinkImage(file);
+      // 줄이는 동안 다른 이미지를 고르거나 폼을 비웠으면 버린다.
+      if (ticket !== imageTicket) return;
+      setImage({ name: file.name, type: blob.type, blob });
+      if (blob !== file) {
+        $('#image-size').textContent = `${formatSize(file.size)} → ${formatSize(blob.size)}로 줄임`;
+      }
+      markDirty();
+    } catch (error) {
+      if (ticket !== imageTicket) return;
+      console.warn(error);
+      fields.image.value = '';
+      toast('이 브라우저에서 열 수 없는 이미지입니다. JPG나 PNG로 바꿔서 첨부해 주세요.', 6000);
+    }
+  }
+
   function setImage(image) {
+    imageTicket += 1;
+    $('#image-size').textContent = image ? formatSize(image.blob.size) : '';
     formState.image = image;
     if (previewUrl) URL.revokeObjectURL(previewUrl);
     previewUrl = image ? URL.createObjectURL(image.blob) : null;
@@ -638,23 +710,26 @@ const App = (() => {
 
   async function submitForm(event) {
     event.preventDefault();
-    clearValidity();
-
-    const invalid = findInvalidField();
-    if (invalid) {
-      const [field, message] = invalid;
-      field.setCustomValidity(message);
-      field.reportValidity();
-      return;
-    }
-
     const keepsGoing = event.submitter === $('#form-submit-next');
     const buttons = [$('#form-submit'), $('#form-submit-next')];
     buttons.forEach((button) => { button.disabled = true; });
     try {
+      // 이미지를 줄이는 중이면 끝난 뒤에 저장한다.
+      await imageTask;
+      clearValidity();
+
+      const invalid = findInvalidField();
+      if (invalid) {
+        const [field, message] = invalid;
+        field.setCustomValidity(message);
+        field.reportValidity();
+        return;
+      }
+
       // 복습 기록이 그사이 바뀌었을 수 있으므로 저장 직전에 다시 읽는다.
       const existing = formState.id ? await DB.getNote(formState.id) : null;
       await DB.putNote(buildNote(existing));
+      protectStorage();
       discardForm();
       if (keepsGoing) {
         prepareNextNote();
@@ -726,7 +801,7 @@ const App = (() => {
         toast('이미지 파일만 첨부할 수 있습니다.');
         return;
       }
-      setImage({ name: file.name, type: file.type, blob: file });
+      imageTask = attachImage(file);
     });
 
     $('#image-remove').addEventListener('click', () => {
@@ -942,7 +1017,10 @@ const App = (() => {
         if (!existing.has(note.id) || choice === 'overwrite') return true;
         return choice === 'newer' && isNewer(note, existing.get(note.id));
       });
-      if (targets.length) await DB.putNotes(targets);
+      if (targets.length) {
+        await DB.putNotes(targets);
+        protectStorage();
+      }
       await updateBackupBanner();
 
       const overwritten = targets.filter((note) => existing.has(note.id)).length;
@@ -963,7 +1041,7 @@ const App = (() => {
   async function updateBackupBanner() {
     const since = lastBackupAt || (consent && consent.agreedAt);
     const days = since ? Math.floor((Date.now() - Date.parse(since)) / 86400000) : 0;
-    const isNeeded = days >= BACKUP_REMINDER_DAYS && (await DB.countNotes()) > 0;
+    const isNeeded = days >= BACKUP_REMINDER_DAYS && (await DB.getAllNoteIds()).some((noteId) => !isSample(noteId));
 
     $('#backup-banner').hidden = !isNeeded;
     $('#backup-banner-text').textContent = lastBackupAt
@@ -971,11 +1049,121 @@ const App = (() => {
       : '아직 백업한 적이 없습니다.';
   }
 
+  /** 기기 공간이 부족해도 데이터를 지우지 말아 달라고 브라우저에 요청한다. */
+  async function protectStorage() {
+    if (!navigator.storage || !navigator.storage.persist) return false;
+    try {
+      return await navigator.storage.persisted() || await navigator.storage.persist();
+    } catch (error) {
+      console.warn('저장 공간 보호 요청 실패', error);
+      return false;
+    }
+  }
+
+  async function renderStorageStatus() {
+    let isProtected = false;
+    const isSupported = Boolean(navigator.storage && navigator.storage.persisted);
+    if (isSupported) isProtected = await navigator.storage.persisted().catch(() => false);
+
+    $('#protect-button').hidden = !isSupported || isProtected;
+    if (isProtected) {
+      $('#storage-status').textContent = '켜짐 · 기기 공간이 부족해도 브라우저가 이 앱의 데이터를 자동으로 지우지 않습니다.';
+    } else if (isSupported) {
+      $('#storage-status').textContent = '꺼짐 · 기기 공간이 부족하면 브라우저가 데이터를 지울 수 있습니다.';
+    } else {
+      $('#storage-status').textContent = '이 브라우저나 접속 방식에서는 지원하지 않습니다. 백업을 자주 해 두세요.';
+    }
+  }
+
+  function bindStorage() {
+    $('#protect-button').addEventListener('click', async () => {
+      const isProtected = await protectStorage();
+      await renderStorageStatus();
+      if (!isProtected) {
+        toast('브라우저가 아직 허용하지 않았습니다. 즐겨찾기나 홈 화면에 추가하면 허용될 수 있습니다.', 6000);
+      }
+    });
+  }
+
+  // ---------------------------------------------------------------- 예시 문제
+
+  const SAMPLE_URL = 'sample/sample-data.json';
+  const SAMPLE_SPREAD_DAYS = 10;
+  const isSample = (id) => String(id).startsWith('sample-');
+
+  /** 아직 없는 예시 문제만 추가하고 추가한 개수를 돌려준다. */
+  async function loadSamples() {
+    const response = await fetch(SAMPLE_URL);
+    if (!response.ok) throw new Error(`예시 파일을 받지 못했습니다. (${response.status})`);
+    const { imported } = parseBackup(await response.text());
+    const existing = new Set(await DB.getAllNoteIds());
+    const added = imported
+      .filter((note) => !existing.has(note.id))
+      // 하루에 몰리지 않도록 복습 예정일을 오늘부터 나눠 둔다.
+      .map((note, index) => ({
+        ...note,
+        review: { ...note.review, nextAt: localDate(index % SAMPLE_SPREAD_DAYS) },
+      }));
+    if (added.length) await DB.putNotes(added);
+    return added.length;
+  }
+
+  /** 처음 쓰는 사람에게 빈 화면 대신 예시 문제를 보여 준다. 지운 뒤에는 다시 넣지 않는다. */
+  async function seedSamples() {
+    // 파일로 직접 열면 브라우저가 다른 파일 읽기를 막는다.
+    if (location.protocol === 'file:' || await DB.getSetting('samplesSeeded')) return;
+    if ((await DB.getAllNoteIds()).length === 0) {
+      const count = await loadSamples();
+      const { name } = currentRoute();
+      if (name !== 'new' && name !== 'edit') await route();
+      toast(`예시 문제 ${count}개를 넣어 두었습니다. 설정에서 한 번에 지울 수 있습니다.`, 6000);
+    }
+    await DB.setSetting('samplesSeeded', true);
+  }
+
+  async function renderSampleStatus() {
+    const count = (await DB.getAllNoteIds()).filter(isSample).length;
+    $('#sample-status').textContent = count
+      ? `직접 지어낸 예시 문제 ${count}개가 들어 있습니다.`
+      : '예시 문제가 없습니다.';
+    $('#sample-delete').disabled = count === 0;
+  }
+
+  function bindSamples() {
+    $('#sample-load').addEventListener('click', async () => {
+      if (location.protocol === 'file:') {
+        toast('파일로 연 경우에는 "JSON 가져오기"에서 sample 폴더의 sample-data.json을 선택해 주세요.', 6000);
+        return;
+      }
+      try {
+        const count = await loadSamples();
+        toast(count ? `예시 문제 ${count}개를 추가했습니다.` : '예시 문제가 이미 모두 들어 있습니다.');
+        await renderSampleStatus();
+      } catch (error) {
+        reportError('예시 문제를 불러오지 못했습니다.', error);
+      }
+    });
+
+    $('#sample-delete').addEventListener('click', async () => {
+      try {
+        const ids = (await DB.getAllNoteIds()).filter(isSample);
+        if (!confirm(`예시 문제 ${ids.length}개와 그 복습 기록을 지울까요? 직접 등록한 문제는 지우지 않습니다.`)) return;
+        await DB.deleteNotes(ids);
+        if (formState.id && isSample(formState.id)) discardForm();
+        toast(`예시 문제 ${ids.length}개를 지웠습니다.`);
+        await renderSampleStatus();
+      } catch (error) {
+        reportError('예시 문제를 지우지 못했습니다.', error);
+      }
+    });
+  }
+
   function bindBackup() {
     $('#export-button').addEventListener('click', exportBackup);
     $('#import-file').addEventListener('change', async (event) => {
       const [file] = event.target.files;
       if (file) await importBackup(file);
+      await Promise.all([renderSampleStatus(), renderStorageStatus()]);
       // 같은 파일을 다시 골라도 동작하도록 비운다.
       event.target.value = '';
     });
@@ -1086,7 +1274,8 @@ const App = (() => {
       } else if (name === 'settings') {
         renderSettings();
         $('#import-result').textContent = '';
-        showView('view-settings', 'settings');
+        await Promise.all([renderSampleStatus(), renderStorageStatus()]);
+        if (isCurrent()) showView('view-settings', 'settings');
       } else {
         await loadList();
         if (isCurrent()) showView('view-list', 'list');
@@ -1151,6 +1340,8 @@ const App = (() => {
     bindForm();
     bindNotice();
     bindBackup();
+    bindSamples();
+    bindStorage();
     bindTheme();
 
     try {
@@ -1162,6 +1353,12 @@ const App = (() => {
     window.addEventListener('hashchange', route);
     await route();
     if (!consent) noticeDialog.showModal();
+
+    try {
+      await seedSamples();
+    } catch (error) {
+      console.warn('예시 문제를 넣지 못했습니다. 다음에 다시 시도합니다.', error);
+    }
   }
 
   // review.js 등 뒤에 오는 파일이 화면을 등록한 다음에 시작한다.
@@ -1179,6 +1376,7 @@ const App = (() => {
     currentSubjectNames,
     totalWrongCount,
     isDue,
+    isSample,
     choiceText,
     createQuestion,
     createChoices,
