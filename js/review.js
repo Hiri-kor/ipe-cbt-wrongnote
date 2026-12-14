@@ -12,15 +12,22 @@
 
   /**
    * 진행 중인 복습. 다른 화면에 다녀와도 이어서 할 수 있도록 메모리에 둔다.
-   * { mode, ids, index, results: Map<id, { chosen, correct, review }> }
+   * { mode, ids, index, results: Map<id, { chosen, correct, isEarly, review }> }
    */
   let session = null;
   let imageUrls = [];
 
   const container = $('#review-content');
 
-  /** 다시 풀기 결과를 반영한 새 복습 기록을 돌려준다. */
-  function nextReview(review, isCorrect) {
+  /**
+   * 다시 풀기 결과를 반영한 새 복습 기록을 돌려준다.
+   * 예정일 전에 미리 맞힌 것은 연속 정답으로 세지 않고 다음 복습일도 그대로 둔다.
+   * 틀리면 예정일 전이라도 1일 간격으로 되돌린다.
+   */
+  function nextReview(review, isCorrect, isEarly) {
+    if (isCorrect && isEarly) {
+      return { ...review, count: review.count + 1, lastAt: App.localDate() };
+    }
     const streak = isCorrect ? review.streak + 1 : 0;
     return {
       count: review.count + 1,
@@ -75,7 +82,11 @@
       el('fieldset', {},
         el('legend', { textContent: '복습할 문제' }),
         scopeOption('due', '오늘 복습할 문제', due, due.length > 0),
-        scopeOption('all', '졸업하지 않은 문제 전체', active, due.length === 0)),
+        scopeOption('all', '졸업하지 않은 문제 전체', active, due.length === 0),
+        el('p', {
+          className: 'hint',
+          textContent: '예정일 전에 미리 푼 문제는 맞혀도 졸업 횟수에 넣지 않습니다.',
+        })),
       el('div', { className: 'mode-buttons' },
         modeButton('answer', '문제와 정답·해설을 한 번에 봅니다. 복습 기록은 바뀌지 않습니다.'),
         modeButton('retry', '보기를 고르면 바로 채점하고, 결과에 따라 다음 복습일을 정합니다.')),
@@ -151,9 +162,11 @@
     show(progress, card, actions);
   }
 
-  function createResult({ correct, review }) {
+  function createResult({ correct, isEarly, review }) {
     let message = `틀렸습니다. 내일(${review.nextAt}) 다시 복습합니다.`;
-    if (correct) {
+    if (correct && isEarly) {
+      message = `정답입니다. 복습 예정일(${review.nextAt}) 전이라 연속 정답에는 넣지 않았습니다.`;
+    } else if (correct) {
       message = review.graduated
         ? `정답입니다. ${GRADUATION_STREAK}회 연속으로 맞혀 졸업했습니다.`
         : `정답입니다. 연속 ${review.streak}회 · 다음 복습 ${review.nextAt}`;
@@ -180,9 +193,10 @@
       const note = await DB.getNote(id);
       if (note) {
         const correct = chosen === note.answer;
-        const review = nextReview(note.review, correct);
+        const isEarly = !App.isDue(note);
+        const review = nextReview(note.review, correct, isEarly);
         await DB.putNote({ ...note, review });
-        current.results.set(id, { chosen, correct, review });
+        current.results.set(id, { chosen, correct, isEarly, review });
       } else {
         App.toast('삭제된 문제라서 건너뜁니다.');
       }
