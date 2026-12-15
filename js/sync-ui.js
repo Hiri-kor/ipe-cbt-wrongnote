@@ -85,6 +85,11 @@ const SyncUI = (() => {
     } catch (error) {
       // 로그인 창을 사용자가 닫은 경우는 오류로 보지 않는다.
       if (error && /popup-closed|cancelled-popup/.test(error.code || '')) return;
+      // 첫 클릭은 Firebase를 불러오느라 늦어져 브라우저가 로그인 창을 막을 수 있다. 두 번째 클릭은 바로 열린다.
+      if (error && error.code === 'auth/popup-blocked') {
+        setMessage('브라우저가 로그인 창을 막았습니다. 준비가 끝났으니 "Google로 로그인"을 한 번 더 눌러 주세요.');
+        return;
+      }
       console.warn(error);
       setMessage((error && error.message) || '로그인하지 못했습니다.');
     }
@@ -120,6 +125,20 @@ const SyncUI = (() => {
     }
   }
 
+  /** 다시 연결되면 이어서 동기화한다. 오프라인으로 열어 Firebase를 못 불러왔으면 지금 불러온다. */
+  async function resumeOnline() {
+    try {
+      if (engine) {
+        await engine.syncNow();
+      } else if (!isFile() && await DB.getSetting('syncActive')) {
+        await (await createEngine()).resume();
+        setMessage('');
+      }
+    } catch (error) {
+      console.warn('다시 연결된 뒤 동기화를 시작하지 못했습니다.', error);
+    }
+  }
+
   async function init() {
     $('#sync-login').addEventListener('click', signIn);
     $('#sync-logout').addEventListener('click', signOut);
@@ -127,9 +146,7 @@ const SyncUI = (() => {
     $('#sync-status').addEventListener('click', () => {
       if (status.state === 'error' || status.state === 'needs-login') location.hash = '#settings';
     });
-    window.addEventListener('online', () => {
-      if (engine) engine.syncNow();
-    });
+    window.addEventListener('online', resumeOnline);
 
     if (isFile()) {
       $('#sync-login').disabled = true;
@@ -157,3 +174,6 @@ const SyncUI = (() => {
 
   return { settingsChanged };
 })();
+
+// 최상위 const는 window 속성이 되지 않는다. app.js가 window.SyncUI로 찾으므로 명시적으로 내보낸다.
+window.SyncUI = SyncUI;

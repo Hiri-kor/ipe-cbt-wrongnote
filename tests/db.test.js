@@ -131,3 +131,25 @@ test('upgrade from version 1 keeps notes', async () => {
   assert(await db.getNote('old'), 'old note kept');
   assertEqual(await db.getOutbox(), []);
 });
+
+test('applyRemote skips notes with newer pending local change', async () => {
+  const db = createDB(uniq());
+  await db.open();
+  db.setTracking(true);
+  await db.putNote(note('a', { unit: 'local' }));
+  await db.putNote(note('b', { unit: 'local' }));
+  await db.applyRemote({
+    puts: [note('a', { unit: 'remote' })],
+    deleteIds: ['b'],
+    changedAt: { a: '2000-01-01T00:00:00.000Z', b: '2000-01-01T00:00:00.000Z' },
+  });
+  assertEqual((await db.getNote('a')).unit, 'local');
+  assertEqual((await db.getNote('b')).unit, 'local');
+});
+
+test('clearSyncState empties image hashes', async () => {
+  const db = createDB(uniq());
+  await db.setSyncState({ id: 'a', imageHash: 'h' });
+  await db.clearSyncState();
+  assertEqual(await db.getSyncState('a'), undefined);
+});

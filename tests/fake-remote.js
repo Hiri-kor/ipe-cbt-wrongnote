@@ -29,6 +29,14 @@ class FakeRemote {
     }
   }
 
+  /** 모든 구독에 오류를 보내고 끝낸다. Firestore onSnapshot은 오류 뒤 다시 살아나지 않는다. */
+  breakWatchers(error = new Error('permission-denied')) {
+    for (const watcher of [...this.watchers]) {
+      this.watchers.delete(watcher);
+      watcher.onError(error);
+    }
+  }
+
   /** 대기 중인 변경을 모든 구독자에게 보내고, 처리가 끝날 때까지 기다린다. */
   async deliver() {
     for (const watcher of [...this.watchers]) {
@@ -63,10 +71,11 @@ class FakeRemote {
         announce();
       },
 
-      watchNotes(uid, sinceMs, onBatch) {
+      watchNotes(uid, sinceMs, onBatch, onError) {
         const sent = new Map();
         let initial = true;
         const watcher = {
+          onError,
           async flush() {
             const batch = [];
             for (const [key, doc] of server.notes) {
@@ -85,9 +94,10 @@ class FakeRemote {
         return () => server.watchers.delete(watcher);
       },
 
-      watchUser(uid, onData) {
+      watchUser(uid, onData, onError) {
         let seen = -1;
         const watcher = {
+          onError,
           async flush() {
             const row = server.users.get(uid);
             const version = row ? row.version : 0;

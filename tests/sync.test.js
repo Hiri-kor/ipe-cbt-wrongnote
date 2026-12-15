@@ -253,3 +253,56 @@ test('resume without session needs login', async () => {
   await again.resume();
   assertEqual(again.getStatus().state, 'needs-login');
 });
+
+test('local edit during remote apply is not overwritten', async () => {
+  const { server, A, B } = await pair();
+  await share(server, A, syncNote('a', { unit: 'first' }));
+  await A.db.putNote(syncNote('a', { unit: 'second' }));
+  await A.sync.flush();
+  // B가 원격 변경을 처리하는 도중(getNote를 기다리는 사이)에 사용자가 같은 오답을 저장한다.
+  const original = B.db.getNote;
+  let injected = false;
+  B.db.getNote = async (id) => {
+    if (!injected) {
+      injected = true;
+      await wait(5);
+      await B.db.putNote(syncNote('a', { unit: 'user edit' }));
+    }
+    return original(id);
+  };
+  await server.deliver();
+  B.db.getNote = original;
+  assertEqual((await B.db.getNote('a')).unit, 'user edit');
+  await B.sync.flush();
+  await server.deliver();
+  assertEqual((await A.db.getNote('a')).unit, 'user edit');
+});
+
+test('broken subscription is restarted by syncNow', async () => {
+  const { server, A, B } = await pair();
+  server.breakWatchers();
+  await wait(0);
+  assertEqual(B.sync.getStatus().state, 'error');
+  await B.sync.flush();
+  assertEqual(B.sync.getStatus().state, 'error', 'stays error while not watching');
+  await share(server, A, syncNote('a'));
+  await B.sync.syncNow();
+  await server.deliver();
+  assert(await B.db.getNote('a'), 'B receives after resubscribe');
+  assertEqual(B.sync.getStatus().state, 'synced');
+});
+
+test('accepting a different account uploads images there', async () => {
+  const server = new FakeRemote();
+  const A = await device(server);
+  await A.sync.signIn();
+  await server.deliver();
+  await share(server, A, withImage('a', randomBlob(1000)));
+  await A.sync.signOut();
+  server.user = { uid: 'u2', email: 'other@example.com' };
+  assertEqual(await A.sync.signIn(), true);
+  await server.deliver();
+  await A.sync.flush();
+  assert(server.images.has('u2/a'), 'image uploaded to new account');
+  assertEqual(server.notes.get('u2/a').question.image.hash, server.images.get('u2/a').meta.hash);
+});

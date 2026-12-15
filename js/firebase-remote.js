@@ -137,3 +137,6 @@ const FirebaseRemote = (() => {
 
   return { create, isConfigured, SDK_VERSION };
 })();
+
+// 최상위 const는 window 속성이 되지 않는다. sync-ui.js가 window로 찾으므로 명시적으로 내보낸다.
+window.FirebaseRemote = FirebaseRemote;

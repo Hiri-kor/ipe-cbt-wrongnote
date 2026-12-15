@@ -192,19 +192,34 @@ function createDB(dbName) {
       return notes.length;
     },
 
-    /** 원격에서 받은 변경을 한 트랜잭션으로 저장한다. outbox에는 적지 않는다. */
-    applyRemote: ({ puts = [], deleteIds = [], clear = [] }) =>
+    /**
+     * 원격에서 받은 변경을 한 트랜잭션으로 저장한다. outbox에는 적지 않는다.
+     * changedAt: { id: 원격 changedAt }. 주면, 그사이 생긴 더 새로운 로컬 변경이 있는 오답은 건너뛴다.
+     */
+    applyRemote: ({ puts = [], deleteIds = [], clear = [], changedAt = {} }) =>
       run([NOTES, OUTBOX, SYNC_STATE], 'readwrite', (stores) => {
-        puts.forEach((note) => stores[NOTES].put(note));
-        deleteIds.forEach((id) => {
+        const unlessNewerLocal = (id, apply) => {
+          if (!(id in changedAt)) {
+            apply();
+            return;
+          }
+          const request = stores[OUTBOX].get(id);
+          request.onsuccess = () => {
+            if (!request.result || request.result.changedAt <= changedAt[id]) apply();
+          };
+        };
+        puts.forEach((note) => unlessNewerLocal(note.id, () => stores[NOTES].put(note)));
+        deleteIds.forEach((id) => unlessNewerLocal(id, () => {
           stores[NOTES].delete(id);
           stores[SYNC_STATE].delete(id);
-        });
+        }));
         clear.forEach((row) => clearIfSame(stores[OUTBOX], row));
       }),
 
     getSyncState: (id) => run(SYNC_STATE, 'readonly', (store) => store.get(id)),
     setSyncState: (row) => run(SYNC_STATE, 'readwrite', (store) => store.put(row)),
+    /** 다른 계정으로 바꿀 때: 이미지를 새 계정에 다시 올리도록 기록을 비운다. */
+    clearSyncState: () => run(SYNC_STATE, 'readwrite', (store) => store.clear()),
 
     /** 받는 중인 이미지(같은 hash, blob 없음)일 때만 blob을 채운다. 채웠으면 true. */
     setImageIfPending: (id, hash, blob) =>

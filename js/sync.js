@@ -34,6 +34,8 @@ const Sync = (() => {
     let uid = null;
     let email = null;
     let unsubscribers = [];
+    // 구독이 오류로 끝나면 false. Firestore 구독은 오류 뒤 다시 살아나지 않으므로 새로 구독해야 한다.
+    let watching = false;
     let status = { state: 'off', pending: 0, email: null, lastSyncedAt: null };
     const statusListeners = [];
     let flushing = null;
@@ -41,14 +43,14 @@ const Sync = (() => {
     let fetching = null;
     let timer = 0;
 
+    /** 상태는 바로 바꾸고, 대기 중인 변경 수는 읽은 뒤 채워서 알린다. */
     async function setStatus(changes) {
-      let pending = status.pending;
+      status = { ...status, ...changes, email };
       try {
-        pending = (await db.getOutbox()).length;
+        status = { ...status, pending: (await db.getOutbox()).length };
       } catch (error) {
         console.warn('대기 중인 변경 수를 읽지 못했습니다.', error);
       }
-      status = { ...status, ...changes, pending, email };
       statusListeners.forEach((listener) => listener(status));
     }
 
@@ -90,6 +92,7 @@ const Sync = (() => {
       const puts = [];
       const deleteIds = [];
       const clear = [];
+      const changedAt = {};
       let latest = 0;
 
       for (const { id, data, serverAt } of changes) {
@@ -97,6 +100,7 @@ const Sync = (() => {
         const pending = outbox.get(id);
         if (SyncCore.decideIncoming(data, pending) !== 'apply') continue;
         if (pending) clear.push({ id, changedAt: pending.changedAt });
+        changedAt[id] = data.changedAt;
         if (data.deleted) {
           deleteIds.push(id);
           continue;
@@ -105,7 +109,8 @@ const Sync = (() => {
         puts.push(SyncCore.fromRemoteNote(data, local, await syncedImageHash(id, local, data)));
       }
 
-      await db.applyRemote({ puts, deleteIds, clear });
+      // 위에서 읽은 뒤 사용자가 같은 오답을 또 바꿨다면, 저장소가 트랜잭션 안에서 다시 확인해 건너뛴다.
+      await db.applyRemote({ puts, deleteIds, clear, changedAt });
       const checkpoint = (await db.getSetting(checkpointKey(uid))) || 0;
       if (latest > checkpoint) await db.setSetting(checkpointKey(uid), latest);
 
@@ -125,9 +130,12 @@ const Sync = (() => {
       await hook.applyStandard(data.subjectStandard);
     }
 
+    const troubleState = () => (navigator.onLine === false ? 'offline' : 'error');
+
     function handleError(error) {
-      console.warn('동기화 구독 오류', error);
-      setStatus({ state: navigator.onLine === false ? 'offline' : 'error' });
+      console.warn('동기화 구독 오류. 지금 동기화나 다시 연결될 때 새로 구독합니다.', error);
+      watching = false;
+      setStatus({ state: troubleState() });
     }
 
     /** 본문을 아직 받지 못한 이미지를 받는다. 실패하면 다음 기회에 다시 시도한다. */
@@ -195,10 +203,13 @@ const Sync = (() => {
           });
           await db.setSetting('settingsDirty', false);
         }
-        await setStatus({ state: 'synced', lastSyncedAt: new Date().toISOString() });
+        // 받기가 끊겨 있으면 올리기가 성공해도 '동기화됨'이 아니다.
+        await setStatus(watching
+          ? { state: 'synced', lastSyncedAt: new Date().toISOString() }
+          : { state: troubleState() });
       } catch (error) {
         console.warn('변경을 올리지 못했습니다. 다음에 다시 시도합니다.', error);
-        await setStatus({ state: navigator.onLine === false ? 'offline' : 'error' });
+        await setStatus({ state: troubleState() });
       }
     }
 
@@ -221,20 +232,31 @@ const Sync = (() => {
 
     // ------------------------------------------------------------ 연결
 
+    async function subscribe() {
+      unsubscribe();
+      const since = (await db.getSetting(checkpointKey(uid))) || 0;
+      watching = true;
+      unsubscribers.push(remote.watchNotes(uid, since, handleNotes, handleError));
+      unsubscribers.push(remote.watchUser(uid, handleUser, handleError));
+    }
+
     async function begin(user) {
       stop();
       uid = user.uid;
       email = user.email;
       await setStatus({ state: 'syncing' });
-      const since = (await db.getSetting(checkpointKey(uid))) || 0;
-      unsubscribers.push(remote.watchNotes(uid, since, handleNotes, handleError));
-      unsubscribers.push(remote.watchUser(uid, handleUser, handleError));
+      await subscribe();
       await flush();
     }
 
-    function stop() {
-      unsubscribers.forEach((unsubscribe) => unsubscribe());
+    function unsubscribe() {
+      unsubscribers.forEach((off) => off());
       unsubscribers = [];
+      watching = false;
+    }
+
+    function stop() {
+      unsubscribe();
       clearTimeout(timer);
     }
 
@@ -250,6 +272,8 @@ const Sync = (() => {
       await db.setSetting('syncEmail', user.email);
       await db.setSetting('syncActive', true);
       db.setTracking(true);
+      // 이미지 기록은 옛 계정 기준이므로, 계정이 바뀌면 비워서 새 계정에 다시 올린다.
+      if (otherAccount) await db.clearSyncState();
       if (otherAccount || (await db.getSetting(checkpointKey(user.uid))) === undefined) {
         await db.enqueueAll();
         await db.setSetting(checkpointKey(user.uid), 0);
@@ -299,6 +323,7 @@ const Sync = (() => {
     }
 
     async function syncNow() {
+      if (uid && !watching) await subscribe();
       await flush();
       await fetchPendingImages();
     }
