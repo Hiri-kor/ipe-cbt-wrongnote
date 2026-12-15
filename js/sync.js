@@ -11,6 +11,7 @@
  *       changes = [{ id, data, serverAt }]. serverAt >= sinceMs인 것만, 구독 직후 첫 묶음은 반드시 보낸다
  *   watchUser(uid, onData(data|null), onError) → 해제 함수
  *   pushNote(uid, doc, image|null) → 'written' | 'stale'   원격이 더 나중에 바뀌었으면 쓰지 않는다
+ *   getNote(uid, id) → { id, data, serverAt } | null        'stale'일 때 지금의 원격 값을 받아 맞춘다
  *   fetchImage(uid, id) → { meta, parts: [{ hash, data }] } | null
  *   pushSettings(uid, { subjectStandard, settingsChangedAt })
  */
@@ -21,7 +22,9 @@ const Sync = (() => {
   const checkpointKey = (uid) => `syncCheckpoint:${uid}`;
   const noop = () => {};
 
-  function create({ db, remote, hooks = {}, flushDelayMs = 1000 }) {
+  function create({
+    db, remote, hooks = {}, flushDelayMs = 1000, isOnline = () => navigator.onLine !== false,
+  }) {
     const hook = {
       applyStandard: hooks.applyStandard || noop,
       getStandard: hooks.getStandard || (() => '2026'),
@@ -41,6 +44,9 @@ const Sync = (() => {
     let flushing = null;
     let flushAgain = false;
     let fetching = null;
+    let fetchAgain = false;
+    // 받은 묶음을 처리하다 실패하면, 다시 구독할 때까지 체크포인트를 올리지 않는다(실패한 문서를 다시 받기 위해).
+    let checkpointFrozen = false;
     let timer = 0;
 
     /** 상태는 바로 바꾸고, 대기 중인 변경 수는 읽은 뒤 채워서 알린다. */
@@ -84,10 +90,27 @@ const Sync = (() => {
     }
 
     async function handleNotes(changes) {
-      if (!uid || changes.length === 0) {
-        if (uid) await setStatus({ state: status.state === 'syncing' ? 'synced' : status.state });
+      const owner = uid;
+      if (!owner || changes.length === 0) {
+        if (owner) await setStatus({ state: status.state === 'syncing' ? 'synced' : status.state });
         return;
       }
+      let latest;
+      try {
+        latest = await applyChanges(changes);
+      } catch (error) {
+        checkpointFrozen = true;
+        throw error;
+      }
+      if (uid !== owner) return;
+      const checkpoint = (await db.getSetting(checkpointKey(owner))) || 0;
+      if (!checkpointFrozen && latest > checkpoint) await db.setSetting(checkpointKey(owner), latest);
+      await setStatus({ lastSyncedAt: new Date().toISOString() });
+      await fetchPendingImages();
+    }
+
+    /** 원격 변경을 로컬에 적용하고, 묶음의 가장 큰 serverAt을 돌려준다. */
+    async function applyChanges(changes) {
       const outbox = new Map((await db.getOutbox()).map((row) => [row.id, row]));
       const puts = [];
       const deleteIds = [];
@@ -111,14 +134,11 @@ const Sync = (() => {
 
       // 위에서 읽은 뒤 사용자가 같은 오답을 또 바꿨다면, 저장소가 트랜잭션 안에서 다시 확인해 건너뛴다.
       await db.applyRemote({ puts, deleteIds, clear, changedAt });
-      const checkpoint = (await db.getSetting(checkpointKey(uid))) || 0;
-      if (latest > checkpoint) await db.setSetting(checkpointKey(uid), latest);
 
       await hook.refreshView();
       const editing = hook.editingId();
       if (editing && deleteIds.includes(editing)) hook.toast(DELETED_WHILE_EDITING);
-      await setStatus({ lastSyncedAt: new Date().toISOString() });
-      await fetchPendingImages();
+      return latest;
     }
 
     async function handleUser(data) {
@@ -130,7 +150,7 @@ const Sync = (() => {
       await hook.applyStandard(data.subjectStandard);
     }
 
-    const troubleState = () => (navigator.onLine === false ? 'offline' : 'error');
+    const troubleState = () => (isOnline() ? 'error' : 'offline');
 
     function handleError(error) {
       console.warn('동기화 구독 오류. 지금 동기화나 다시 연결될 때 새로 구독합니다.', error);
@@ -138,37 +158,63 @@ const Sync = (() => {
       setStatus({ state: troubleState() });
     }
 
-    /** 본문을 아직 받지 못한 이미지를 받는다. 실패하면 다음 기회에 다시 시도한다. */
+    /**
+     * 본문을 아직 받지 못한 이미지를 받는다. 실패하면 다음 기회에 다시 시도한다.
+     * 도는 중에 새로 받는 중인 이미지가 생기면 한 번 더 돈다.
+     */
     function fetchPendingImages() {
-      if (fetching) return fetching;
+      if (fetching) {
+        fetchAgain = true;
+        return fetching;
+      }
       fetching = (async () => {
-        let filled = false;
-        for (const note of await db.getAllNotes()) {
-          const image = note.question && note.question.image;
-          if (!uid || !image || image.blob || !image.hash) continue;
-          try {
-            const got = await remote.fetchImage(uid, note.id);
-            if (!got || got.meta.hash !== image.hash) continue;
-            const blob = await SyncCore.joinImage(got.meta, got.parts);
-            if (blob && await db.setImageIfPending(note.id, image.hash, blob)) filled = true;
-          } catch (error) {
-            console.warn('이미지를 받지 못했습니다. 다음에 다시 시도합니다.', error);
-          }
-        }
-        if (filled) await hook.refreshView();
+        do {
+          fetchAgain = false;
+          await fetchOnce();
+        } while (fetchAgain && uid);
       })().finally(() => {
         fetching = null;
       });
       return fetching;
     }
 
+    async function fetchOnce() {
+      const owner = uid;
+      let filled = false;
+      for (const note of await db.getAllNotes()) {
+        const image = note.question && note.question.image;
+        if (uid !== owner || !owner) return;
+        if (!image || image.blob || !image.hash) continue;
+        try {
+          const got = await remote.fetchImage(owner, note.id);
+          if (!got || got.meta.hash !== image.hash) continue;
+          const blob = await SyncCore.joinImage(got.meta, got.parts);
+          if (blob && await db.setImageIfPending(note.id, image.hash, blob)) filled = true;
+        } catch (error) {
+          console.warn('이미지를 받지 못했습니다. 다음에 다시 시도합니다.', error);
+        }
+      }
+      if (filled) await hook.refreshView();
+    }
+
     // ------------------------------------------------------------ 올리기
 
-    async function pushEntry(entry) {
+    /**
+     * 원격이 더 나중에 바뀌어 쓰지 않았을 때('stale'): 그 원격 값을 이미 받았을 수 있으므로
+     * 지금의 원격 값을 직접 받아 적용한다. 체크포인트는 건드리지 않는다.
+     */
+    async function settle(owner, entry, result) {
+      await db.clearOutbox(entry.id, entry.changedAt);
+      if (result !== 'stale' || uid !== owner) return;
+      const current = await remote.getNote(owner, entry.id);
+      if (current && uid === owner) await applyChanges([current]);
+    }
+
+    async function pushEntry(owner, entry) {
       const note = entry.op === 'put' ? await db.getNote(entry.id) : undefined;
       if (!note) {
-        await remote.pushNote(uid, SyncCore.tombstone(entry.id, entry.changedAt), null);
-        await db.clearOutbox(entry.id, entry.changedAt);
+        const result = await remote.pushNote(owner, SyncCore.tombstone(entry.id, entry.changedAt), null);
+        await settle(owner, entry, result);
         return;
       }
 
@@ -184,33 +230,49 @@ const Sync = (() => {
         hash = image.hash;
       }
 
-      const result = await remote.pushNote(uid, SyncCore.toRemoteNote(note, entry.changedAt, hash), upload);
-      await db.clearOutbox(entry.id, entry.changedAt);
+      const result = await remote.pushNote(owner, SyncCore.toRemoteNote(note, entry.changedAt, hash), upload);
       if (upload && result === 'written') await db.setSyncState({ id: note.id, imageHash: hash });
+      await settle(owner, entry, result);
     }
 
+    /**
+     * outbox를 차례로 올린다. 한 항목이 거절돼도 나머지는 계속 올리고, 오프라인이면 멈춘다.
+     * 도중에 로그아웃하면 상태를 건드리지 않고 조용히 멈춘다.
+     */
     async function flushOnce() {
+      const owner = uid;
       await setStatus({ state: 'syncing' });
-      try {
-        for (const entry of await db.getOutbox()) {
-          if (!uid) return;
-          await pushEntry(entry);
+      let failed = false;
+      for (const entry of await db.getOutbox()) {
+        if (uid !== owner) return;
+        try {
+          await pushEntry(owner, entry);
+        } catch (error) {
+          if (uid !== owner) return;
+          console.warn(`오답 ${entry.id}을(를) 올리지 못했습니다. 다음에 다시 시도합니다.`, error);
+          failed = true;
+          if (!isOnline()) break;
         }
-        if (uid && await db.getSetting('settingsDirty')) {
-          await remote.pushSettings(uid, {
+      }
+      if (uid !== owner) return;
+      try {
+        if (!failed && await db.getSetting('settingsDirty')) {
+          await remote.pushSettings(owner, {
             subjectStandard: hook.getStandard(),
             settingsChangedAt: await db.getSetting('settingsChangedAt'),
           });
           await db.setSetting('settingsDirty', false);
         }
-        // 받기가 끊겨 있으면 올리기가 성공해도 '동기화됨'이 아니다.
-        await setStatus(watching
-          ? { state: 'synced', lastSyncedAt: new Date().toISOString() }
-          : { state: troubleState() });
       } catch (error) {
-        console.warn('변경을 올리지 못했습니다. 다음에 다시 시도합니다.', error);
-        await setStatus({ state: troubleState() });
+        if (uid !== owner) return;
+        console.warn('과목 기준을 올리지 못했습니다. 다음에 다시 시도합니다.', error);
+        failed = true;
       }
+      if (uid !== owner) return;
+      // 받기가 끊겼거나 오프라인이면, 올릴 것이 없어도 '동기화됨'이 아니다.
+      await setStatus(!failed && watching && isOnline()
+        ? { state: 'synced', lastSyncedAt: new Date().toISOString() }
+        : { state: troubleState() });
     }
 
     function flush() {
@@ -235,6 +297,7 @@ const Sync = (() => {
     async function subscribe() {
       unsubscribe();
       const since = (await db.getSetting(checkpointKey(uid))) || 0;
+      checkpointFrozen = false;
       watching = true;
       unsubscribers.push(remote.watchNotes(uid, since, handleNotes, handleError));
       unsubscribers.push(remote.watchUser(uid, handleUser, handleError));

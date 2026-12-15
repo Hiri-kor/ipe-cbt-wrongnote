@@ -697,7 +697,9 @@ const App = (() => {
         code: fields.codeLanguage.value
           ? { language: fields.codeLanguage.value, content: fields.codeContent.value }
           : null,
-        image: formState.image,
+        // 새로 등록하는데 본문이 없는(받는 중) 이미지라면, 이 오답으로는 받을 수 없으니 뺀다.
+        // (수정하던 오답이 다른 기기에서 삭제되어 새로 등록되는 경우)
+        image: existing || hasImageData(formState.image) ? formState.image : null,
       },
       answer: Number(fields.answer.value),
       myAnswer: numberOrNull('myAnswer'),

@@ -109,24 +109,38 @@ function createDB(dbName) {
     });
   }
 
-  /** 화면에서 생긴 쓰기. 추적 중이면 같은 트랜잭션에서 outbox에도 적는다. */
+  /**
+   * 화면에서 생긴 쓰기. 추적 중이면 같은 트랜잭션에서 outbox에도 적는다.
+   * 다른 탭에서 계정을 연결했을 수 있으므로, 추적 중이 아니면 같은 트랜잭션에서 syncUid를 확인한다.
+   */
   async function writeNotes(op, items) {
-    const tracked = tracking;
     const ids = op === 'put' ? items.map((note) => note.id) : items;
-    const names = tracked ? [NOTES, OUTBOX] : [NOTES];
-    const result = await run(names, 'readwrite', (stores) => {
+    const outcome = await run([NOTES, OUTBOX, SETTINGS], 'readwrite', (stores) => {
       const changedAt = new Date().toISOString();
-      let last;
-      items.forEach((item, index) => {
-        last = op === 'put' ? stores[NOTES].put(item) : stores[NOTES].delete(item);
-        if (tracked && !isSample(ids[index])) stores[OUTBOX].put({ id: ids[index], op, changedAt });
+      const result = { tracked: tracking, last: null };
+      items.forEach((item) => {
+        result.last = op === 'put' ? stores[NOTES].put(item) : stores[NOTES].delete(item);
       });
-      return last;
+      const record = () => ids.forEach((id) => {
+        if (!isSample(id)) stores[OUTBOX].put({ id, op, changedAt });
+      });
+      if (tracking) {
+        record();
+      } else {
+        const linked = stores[SETTINGS].get('syncUid');
+        linked.onsuccess = () => {
+          if (!linked.result || !linked.result.value) return;
+          tracking = true;
+          result.tracked = true;
+          record();
+        };
+      }
+      return result;
     });
-    if (tracked && ids.some((id) => !isSample(id))) {
+    if (outcome.tracked && ids.some((id) => !isSample(id))) {
       changeListeners.forEach((listener) => listener());
     }
-    return result;
+    return outcome.last ? outcome.last.result : undefined;
   }
 
   /** 저장된 항목의 changedAt이 같을 때만 지운다. 그사이 생긴 새 변경은 남긴다. */

@@ -16,6 +16,9 @@ class FakeRemote {
     this.failFetch = false;
     this.partWrites = 0;
     this.watchers = new Set();
+    this.failIds = new Set(); // 이 id의 pushNote는 항상 실패한다
+    this.beforePush = null; // pushNote 직전에 await하는 테스트 고리
+    this.beforeFetch = null; // fetchImage 직전에 await하는 테스트 고리
   }
 
   failNext(count) {
@@ -86,7 +89,12 @@ class FakeRemote {
             }
             if (batch.length || initial) {
               initial = false;
-              await onBatch(batch);
+              // Firebase 어댑터처럼, 처리 중 예외는 구독을 끝내지 않고 onError로 알린다.
+              try {
+                await onBatch(batch);
+              } catch (error) {
+                onError(error);
+              }
             }
           },
         };
@@ -111,8 +119,10 @@ class FakeRemote {
       },
 
       async pushNote(uid, doc, image) {
+        if (server.beforePush) await server.beforePush(doc);
         requireUser(uid);
         server.maybeFail();
+        if (server.failIds.has(doc.id)) throw new Error('fake rejected document');
         const key = `${uid}/${doc.id}`;
         const existing = server.notes.get(key);
         if (existing && existing.changedAt > doc.changedAt) return 'stale';
@@ -128,7 +138,14 @@ class FakeRemote {
         return 'written';
       },
 
+      async getNote(uid, id) {
+        requireUser(uid);
+        const doc = server.notes.get(`${uid}/${id}`);
+        return doc ? { id, data: structuredClone(doc), serverAt: doc.serverAt } : null;
+      },
+
       async fetchImage(uid, id) {
+        if (server.beforeFetch) await server.beforeFetch(id);
         requireUser(uid);
         if (server.failFetch) throw new Error('fake fetch error');
         const row = server.images.get(`${uid}/${id}`);

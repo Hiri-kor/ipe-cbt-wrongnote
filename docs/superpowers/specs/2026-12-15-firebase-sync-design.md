@@ -93,7 +93,7 @@ PC와 휴대폰을 번갈아 쓰며 오답을 등록하고 복습한다. 한 기
 users/{uid}                         ← { subjectStandard, settingsChangedAt }
 users/{uid}/notes/{noteId}          ← 오답 1건 (이미지 본문 제외)
 users/{uid}/images/{noteId}         ← 이미지 정보 { name, type, size, hash, partCount }
-users/{uid}/images/{noteId}/parts/{i}  ← 조각 { hash, data }   (i = 0, 1, 2 …)
+users/{uid}/images/{noteId}/parts/{hash}-{i}  ← 조각 { hash, data }   (i = 0, 1, 2 …, 조각 이름에 이미지 해시를 넣어 예전 이미지 조각을 덮어쓰지 않음)
 ```
 
 이미지 조각:
@@ -177,7 +177,7 @@ DB 버전을 2로 올리고 스토어 두 개를 추가한다.
 - 받은 기기의 Blob도 원본과 같으므로 해시가 같다. 받은 기기가 그 오답을 복습해도 다시 올리지 않는다.
 
 **올리기**
-1. Blob을 900,000바이트씩 잘라 `parts/0 … parts/n-1`을 만든다. 각 조각에 `hash`를 적는다.
+1. Blob을 900,000바이트씩 잘라 `parts/{hash}-0 … parts/{hash}-(n-1)`을 만든다. 각 조각에 `hash`를 적는다.
 2. 조각을 먼저 쓰고, 이미지 정보 문서(`images/{id}`)를 **마지막에** 쓴다. 정보 문서에는 새 `hash`와 `partCount`가 들어간다. 그다음 노트 문서를 쓴다.
    - 모든 쓰기의 합이 약 9 MB 이하이면(대부분의 경우) 한 `writeBatch`로 묶어 한꺼번에 반영한다.
    - 그보다 크면 조각 → 이미지 정보 → 노트 순서로 나눠 쓴다. 받는 쪽은 정보 문서와 노트를 기준으로 읽으므로, 순서만 지키면 덜 쓴 상태를 보지 않는다.
@@ -186,7 +186,7 @@ DB 버전을 2로 올리고 스토어 두 개를 추가한다.
 **받기**
 1. 노트의 `question.image.hash`가 로컬 `syncState.imageHash`와 다르면 `images/{id}`를 읽는다.
 2. 정보 문서의 `hash`가 노트와 다르면 아직 올리는 중이다. 이때는 이미지를 받지 않고, 정보 문서가 바뀔 때 다시 시도한다.
-3. `parts/0 … partCount-1`을 읽는다. 모든 조각의 `hash`가 같고 개수가 맞으면 이어 붙인다.
+3. `parts/{hash}-0 … parts/{hash}-(partCount-1)`을 읽는다. 모든 조각의 `hash`가 같고 개수가 맞으면 이어 붙인다.
 4. 이어 붙인 Blob의 SHA-256을 계산해 `hash`와 비교한다. 같으면 노트와 함께 저장하고 `syncState.imageHash`를 바꾼다. 다르면 저장하지 않고 다음 변경 때 다시 시도한다.
 5. 이미지를 아직 받지 못한 동안에는 노트는 저장하되, 이미지 자리에 "이미지 받는 중"을 표시한다. 이미 있던 예전 이미지가 있으면 그대로 둔다.
 

@@ -4,7 +4,7 @@
 async function device(server, { confirm = true, standard = '2026' } = {}) {
   const db = createDB(uniq());
   await db.open();
-  const state = { confirm, standard, editing: null };
+  const state = { confirm, standard, editing: null, online: true };
   const calls = { applyStandard: [], toast: [], refresh: 0, confirm: [] };
   const hooks = {
     applyStandard: async (value) => { calls.applyStandard.push(value); state.standard = value; },
@@ -14,7 +14,9 @@ async function device(server, { confirm = true, standard = '2026' } = {}) {
     toast: (message) => calls.toast.push(message),
     confirm: (message) => { calls.confirm.push(message); return state.confirm; },
   };
-  const sync = Sync.create({ db, remote: server.client(), hooks, flushDelayMs: null });
+  const sync = Sync.create({
+    db, remote: server.client(), hooks, flushDelayMs: null, isOnline: () => state.online,
+  });
   return { db, sync, calls, state };
 }
 
@@ -305,4 +307,91 @@ test('accepting a different account uploads images there', async () => {
   await A.sync.flush();
   assert(server.images.has('u2/a'), 'image uploaded to new account');
   assertEqual(server.notes.get('u2/a').question.image.hash, server.images.get('u2/a').meta.hash);
+});
+
+test('failed batch is received again after resubscribe', async () => {
+  const { server, A, B } = await pair();
+  const original = B.db.applyRemote;
+  let failOnce = true;
+  B.db.applyRemote = (args) => {
+    if (failOnce) {
+      failOnce = false;
+      return Promise.reject(new Error('disk full'));
+    }
+    return original(args);
+  };
+  await share(server, A, syncNote('b'));
+  await share(server, A, syncNote('c')); // 실패 뒤 더 나중 묶음이 성공해도
+  B.db.applyRemote = original;
+  await B.sync.syncNow();
+  await server.deliver();
+  assert(await B.db.getNote('b'), 'failed document arrives after resubscribe');
+});
+
+test('stale push pulls the current remote note', async () => {
+  const { server, A, B } = await pair();
+  await share(server, A, syncNote('a', { unit: 'remote' }));
+  // 시계가 뒤처진 기기에서 수정: changedAt이 원격보다 이르다.
+  const realIso = Date.prototype.toISOString;
+  Date.prototype.toISOString = () => '2000-01-01T00:00:00.000Z';
+  try {
+    await B.db.putNote(syncNote('a', { unit: 'behind clock' }));
+  } finally {
+    Date.prototype.toISOString = realIso;
+  }
+  await B.sync.flush();
+  assertEqual((await B.db.getNote('a')).unit, 'remote');
+  assertEqual(await B.db.getOutbox(), []);
+});
+
+test('sign-out during flush stops quietly', async () => {
+  const { server, A } = await pair();
+  await A.db.putNotes([syncNote('a'), syncNote('b')]);
+  server.beforePush = async () => {
+    server.beforePush = null;
+    await A.sync.signOut();
+  };
+  await A.sync.flush();
+  assertEqual(A.sync.getStatus().state, 'off');
+  assertEqual(await A.db.getSetting('syncCheckpoint:null'), undefined);
+  assertEqual((await A.db.getOutbox()).map((row) => row.id).sort(), ['a', 'b']);
+});
+
+test('one rejected note does not block the others', async () => {
+  const { server, A } = await pair();
+  server.failIds.add('bad');
+  await A.db.putNotes([syncNote('bad'), syncNote('good')]);
+  await A.sync.flush();
+  assert(server.notes.has('u1/good'), 'good uploaded');
+  assertEqual((await A.db.getOutbox()).map((row) => row.id), ['bad']);
+  assertEqual(A.sync.getStatus().state, 'error');
+});
+
+test('offline with empty outbox is not shown as synced', async () => {
+  const { A } = await pair();
+  A.state.online = false;
+  await A.sync.flush();
+  assertEqual(A.sync.getStatus().state, 'offline');
+});
+
+test('image that becomes pending during a fetch run is fetched too', async () => {
+  const { server, A, B } = await pair();
+  server.failFetch = true;
+  await share(server, A, withImage('x', randomBlob(1000)));
+  server.failFetch = false;
+  let kicked = null;
+  server.beforeFetch = async () => {
+    if (kicked) return;
+    await A.db.putNote(withImage('y', randomBlob(1000)));
+    await A.sync.flush();
+    kicked = server.deliver(); // 기다리지 않는다: 받기가 이미지 받기 도중에 끼어든다
+    // B가 y를 저장하고 이미지 받기를 다시 요청할 때까지, 진행 중인 받기를 붙잡아 둔다.
+    while (!await B.db.getNote('y')) await wait(5);
+    await wait(50);
+  };
+  await B.sync.syncNow();
+  await kicked;
+  server.beforeFetch = null;
+  assert((await B.db.getNote('x')).question.image.blob, 'x fetched');
+  assert((await B.db.getNote('y')).question.image.blob, 'y fetched');
 });

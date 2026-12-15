@@ -153,3 +153,13 @@ test('clearSyncState empties image hashes', async () => {
   await db.clearSyncState();
   assertEqual(await db.getSyncState('a'), undefined);
 });
+
+test('another tab linking an account makes this tab track writes', async () => {
+  const name = uniq();
+  const tab1 = createDB(name);
+  await tab1.open();
+  const tab2 = createDB(name);
+  await tab2.setSetting('syncUid', 'u1');
+  await tab1.putNote(note('a'));
+  assertEqual((await tab1.getOutbox()).map((row) => row.id), ['a']);
+});

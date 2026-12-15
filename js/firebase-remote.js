@@ -8,13 +8,18 @@
  *   users/{uid}                          { subjectStandard, settingsChangedAt }
  *   users/{uid}/notes/{id}               오답(이미지 본문 제외) + changedAt, deleted, serverAt
  *   users/{uid}/images/{id}              { name, type, size, hash, partCount }
- *   users/{uid}/images/{id}/parts/{i}    { hash, data: Bytes }
+ *   users/{uid}/images/{id}/parts/{hash}-{i}    { hash, data: Bytes }
+ *
+ * 조각 문서 이름에 이미지 해시를 넣어, 새 이미지의 조각이 예전 이미지의 조각을 덮어쓰지 않게 한다.
+ * 그래서 정보 문서가 바뀌기 전까지는 예전 이미지를 그대로 받을 수 있다(예전 조각은 지우지 않는다).
  */
 const FirebaseRemote = (() => {
   const SDK_VERSION = '13.4.0';
   const SDK_BASE = `https://www.gstatic.com/firebasejs/${SDK_VERSION}`;
-  // 이보다 큰 이미지는 조각을 먼저 따로 쓰고, 정보 문서와 노트만 트랜잭션으로 쓴다.
+  // 한 번의 쓰기 요청 한도(10 MiB)보다 여유 있게 잡은 값. 넘으면 조각을 먼저 따로 쓴다.
   const SINGLE_WRITE_LIMIT = 9000000;
+  // 노트 문서 크기 추정치(바이트). 정확할 필요는 없고, 한도 계산에 더할 여유분이다.
+  const estimateSize = (value) => new Blob([JSON.stringify(value)]).size;
 
   const isConfigured = (config) => Boolean(config && config.apiKey && config.projectId);
 
@@ -35,7 +40,7 @@ const FirebaseRemote = (() => {
 
     const noteRef = (uid, id) => fs.doc(db, 'users', uid, 'notes', id);
     const imageRef = (uid, id) => fs.doc(db, 'users', uid, 'images', id);
-    const partRef = (uid, id, index) => fs.doc(db, 'users', uid, 'images', id, 'parts', String(index));
+    const partRef = (uid, id, hash, index) => fs.doc(db, 'users', uid, 'images', id, 'parts', `${hash}-${index}`);
     const userRef = (uid) => fs.doc(db, 'users', uid);
     const toUser = (user) => (user ? { uid: user.uid, email: user.email } : null);
 
@@ -67,7 +72,8 @@ const FirebaseRemote = (() => {
         const deliver = serial(onBatch, onError);
         return fs.onSnapshot(notes, (snapshot) => {
           const changes = snapshot.docChanges()
-            // 이 기기에서 쓴 뒤 아직 서버가 확정하지 않은 변경은 건너뛴다. 확정되면 다시 온다.
+            // 이 기기에서 쓴 뒤 아직 서버가 확정하지 않은 변경은 건너뛴다.
+            // 노트는 트랜잭션으로만 쓰므로 이 기기의 로컬 대기 쓰기가 생기지 않는다.
             .filter((change) => change.type !== 'removed' && !change.doc.metadata.hasPendingWrites)
             .map((change) => {
               const data = change.doc.data();
@@ -81,6 +87,7 @@ const FirebaseRemote = (() => {
       watchUser(uid, onData, onError) {
         const deliver = serial(onData, onError);
         return fs.onSnapshot(userRef(uid), (snapshot) => {
+          // 이 기기가 막 올린 설정은 이미 알고 있으므로 건너뛴다.
           if (snapshot.metadata.hasPendingWrites) return;
           deliver(snapshot.exists() ? snapshot.data() : null);
         }, onError);
@@ -91,16 +98,15 @@ const FirebaseRemote = (() => {
         const ref = noteRef(uid, doc.id);
         const parts = image
           ? image.parts.map((data, index) => [
-            partRef(uid, doc.id, index),
+            partRef(uid, doc.id, image.meta.hash, index),
             { hash: image.meta.hash, data: fs.Bytes.fromUint8Array(data) },
           ])
           : [];
-        const large = Boolean(image) && image.meta.size > SINGLE_WRITE_LIMIT;
+        const large = Boolean(image) && image.meta.size + estimateSize(doc) > SINGLE_WRITE_LIMIT;
 
         if (large) {
-          const current = await fs.getDoc(ref);
-          if (current.exists() && current.get('changedAt') > doc.changedAt) return 'stale';
-          // 조각 → 정보 → 노트 순서를 지키면, 받는 쪽은 덜 쓴 이미지를 보지 않는다.
+          // 조각을 먼저 쓴다. 조각 이름에 해시가 있어 예전 이미지의 조각은 그대로 남으므로,
+          // 아래 트랜잭션이 'stale'로 끝나도 예전 이미지는 깨지지 않는다.
           for (const [partDoc, value] of parts) await fs.setDoc(partDoc, value);
         }
 
@@ -121,7 +127,7 @@ const FirebaseRemote = (() => {
         if (!metaSnapshot.exists()) return null;
         const meta = metaSnapshot.data();
         const snapshots = await Promise.all(
-          Array.from({ length: meta.partCount }, (_, index) => fs.getDoc(partRef(uid, id, index))),
+          Array.from({ length: meta.partCount }, (_, index) => fs.getDoc(partRef(uid, id, meta.hash, index))),
         );
         return {
           meta,
@@ -129,6 +135,14 @@ const FirebaseRemote = (() => {
             ? { hash: snapshot.get('hash'), data: snapshot.get('data').toUint8Array() }
             : null)),
         };
+      },
+
+      async getNote(uid, id) {
+        const snapshot = await fs.getDoc(noteRef(uid, id));
+        if (!snapshot.exists()) return null;
+        const data = snapshot.data();
+        const serverAt = data.serverAt ? data.serverAt.toMillis() : 0;
+        return { id, data: { ...data, serverAt }, serverAt };
       },
 
       pushSettings: (uid, data) => fs.setDoc(userRef(uid), data, { merge: true }),
