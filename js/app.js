@@ -272,6 +272,9 @@ const App = (() => {
   const choiceText = (choice, index) => `${index + 1}. ${choice || '(보기 내용 없음)'}`;
 
   /** 문제 본문·코드·이미지. 만든 이미지 URL은 imageUrls에 담아 호출한 쪽에서 해제한다. */
+  const IMAGE_PENDING_TEXT = '이미지 받는 중…';
+  const hasImageData = (image) => Boolean(image && image.blob);
+
   function createQuestion({ question }, imageUrls) {
     const parts = [];
 
@@ -283,10 +286,12 @@ const App = (() => {
         el('pre', {}, el('code', { textContent: question.code.content }))));
     }
 
-    if (question.image) {
+    if (hasImageData(question.image)) {
       const url = URL.createObjectURL(question.image.blob);
       imageUrls.push(url);
       parts.push(el('img', { src: url, alt: '문제에 첨부한 이미지' }));
+    } else if (question.image) {
+      parts.push(el('p', { className: 'image-pending', textContent: IMAGE_PENDING_TEXT }));
     }
 
     return parts;
@@ -523,15 +528,19 @@ const App = (() => {
 
   function setImage(image) {
     imageTicket += 1;
-    $('#image-size').textContent = image ? formatSize(image.blob.size) : '';
+    const hasData = hasImageData(image);
+    // 다른 기기에서 받는 중인 이미지는 본문이 없으니 안내만 보여 준다.
+    $('#image-size').textContent = hasData ? formatSize(image.blob.size) : (image ? IMAGE_PENDING_TEXT : '');
     formState.image = image;
     if (previewUrl) URL.revokeObjectURL(previewUrl);
-    previewUrl = image ? URL.createObjectURL(image.blob) : null;
+    previewUrl = hasData ? URL.createObjectURL(image.blob) : null;
 
     const preview = $('#image-preview');
     preview.hidden = !image;
-    if (image) preview.querySelector('img').src = previewUrl;
-    else preview.querySelector('img').removeAttribute('src');
+    const img = preview.querySelector('img');
+    img.hidden = !hasData;
+    if (hasData) img.src = previewUrl;
+    else img.removeAttribute('src');
     fields.image.value = '';
   }
 
@@ -853,6 +862,8 @@ const App = (() => {
   async function toBackupNote(note) {
     const { image } = note.question;
     if (!image) return note;
+    // 아직 받는 중인 이미지는 본문이 없으므로 이미지 없이 내보낸다.
+    if (!hasImageData(image)) return { ...note, question: { ...note.question, image: null } };
     const dataUrl = await blobToDataUrl(image.blob);
     return {
       ...note,
@@ -1316,8 +1327,35 @@ const App = (() => {
       }
       // 과목 이름을 보여 주는 다른 화면도 새 기준으로 다시 그린다.
       if (Object.hasOwn(views, currentRoute().name)) await route();
+      if (window.SyncUI) window.SyncUI.settingsChanged(standard);
     });
   }
+
+  // ---------------------------------------------------------------- 동기화 연결
+
+  /** 다른 기기에서 바꾼 과목 기준을 적용한다. 동기화로 되돌려 보내지 않는다. */
+  async function applyStandard(value) {
+    if (value !== '2026' && value !== '2027') return;
+    standard = value;
+    $('#subject-standard').value = value;
+    refreshSubjectFilter();
+    await DB.setSetting('subjectStandard', value);
+    await refreshView();
+  }
+
+  /** 다른 기기의 변경을 받은 뒤, 목록처럼 저장된 오답을 보여 주는 화면만 다시 그린다. */
+  async function refreshView() {
+    const { name } = currentRoute();
+    if (name === 'home' || name === 'list' || name === 'settings') await route();
+  }
+
+  /** 폼에서 수정 중인 오답의 id. 새로 쓰는 중이거나 폼을 열지 않았으면 null. */
+  const editingId = () => (formState.loaded && formState.id ? formState.id : null);
+
+  let resolveReady;
+  const ready = new Promise((resolve) => {
+    resolveReady = resolve;
+  });
 
   async function start() {
     try {
@@ -1331,6 +1369,7 @@ const App = (() => {
       console.error(error);
       $('#error-detail').textContent = (error && error.message) || '';
       showView('view-error', null);
+      resolveReady();
       return;
     }
 
@@ -1359,12 +1398,19 @@ const App = (() => {
     } catch (error) {
       console.warn('예시 문제를 넣지 못했습니다. 다음에 다시 시도합니다.', error);
     }
+    resolveReady();
   }
 
   // review.js 등 뒤에 오는 파일이 화면을 등록한 다음에 시작한다.
   document.addEventListener('DOMContentLoaded', start);
 
   return {
+    ready,
+    applyStandard,
+    getStandard: () => standard,
+    refreshView,
+    editingId,
+    hasImageData,
     ERROR_TYPES,
     $,
     el,

@@ -132,6 +132,61 @@ h1, h2, h3, p {
   font-size: 1.1rem;
 }
 
+/* 동기화 상태: 작은 글자와 상태별 점 */
+.sync-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 0.8rem;
+  cursor: default;
+}
+
+.sync-status::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--text-muted);
+}
+
+.sync-status.is-synced::before {
+  background: var(--correct);
+}
+
+.sync-status.is-syncing::before {
+  background: var(--accent);
+}
+
+.sync-status.is-offline::before {
+  background: var(--star);
+}
+
+.sync-status.is-error,
+.sync-status.is-needs-login {
+  color: var(--danger);
+  cursor: pointer;
+}
+
+.sync-status.is-error::before,
+.sync-status.is-needs-login::before {
+  background: var(--danger);
+}
+
+/* 다른 기기에서 아직 받지 못한 이미지 자리 */
+.image-pending {
+  padding: 16px;
+  border: 1px dashed var(--border);
+  border-radius: 6px;
+  color: var(--text-muted);
+  text-align: center;
+}
+
 .backup-banner {
   background: var(--notice-bg);
   border-bottom: 1px solid var(--notice-border);

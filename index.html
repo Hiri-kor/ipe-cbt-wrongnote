@@ -24,6 +24,7 @@
           <option value="2027">2027 (4과목)</option>
         </select>
       </label>
+      <button type="button" class="sync-status" id="sync-status" hidden></button>
       <button type="button" class="btn theme-toggle" id="theme-toggle"></button>
     </div>
   </header>
@@ -285,6 +286,22 @@
     <!-- 설정 -->
     <section id="view-settings" hidden>
       <h2>설정</h2>
+      <div class="panel" id="sync-panel">
+        <h3>기기 간 동기화</h3>
+        <div id="sync-signed-out">
+          <p>Google 계정으로 로그인하면 PC와 휴대폰에서 같은 오답을 볼 수 있습니다.</p>
+          <p class="hint">로그인하면 오답이 내 Firebase 프로젝트에 저장됩니다. 예시 문제는 올라가지 않습니다.</p>
+          <button type="button" class="btn btn-primary" id="sync-login">Google로 로그인</button>
+        </div>
+        <div id="sync-signed-in" hidden>
+          <p id="sync-info"></p>
+          <div class="button-row">
+            <button type="button" class="btn" id="sync-now">지금 동기화</button>
+            <button type="button" class="btn" id="sync-logout">로그아웃</button>
+          </div>
+        </div>
+        <p class="hint" id="sync-message" role="status"></p>
+      </div>
       <div class="panel">
         <h3>백업</h3>
         <p id="backup-status"></p>
@@ -354,5 +371,8 @@
   <script src="js/app.js"></script>
   <script src="js/review.js"></script>
   <script src="js/stats.js"></script>
+  <script src="js/sync-core.js"></script>
+  <script src="js/sync.js"></script>
+  <script src="js/sync-ui.js"></script>
 </body>
 </html>
