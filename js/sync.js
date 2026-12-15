@@ -1,0 +1,322 @@
+'use strict';
+
+/**
+ * 기기 간 동기화 엔진.
+ * 이 기기의 IndexedDB가 원본이다. db의 outbox에 쌓인 변경을 원격으로 올리고, 원격 변경을 받아 적용한다.
+ *
+ * Remote 인터페이스(FirebaseRemote, 테스트의 FakeRemote가 구현):
+ *   onAuth(cb(user|null)) → 해제 함수       첫 호출로 복원된 세션을 알린다
+ *   signIn() → { uid, email },  signOut()
+ *   watchNotes(uid, sinceMs, onBatch(changes), onError) → 해제 함수
+ *       changes = [{ id, data, serverAt }]. serverAt >= sinceMs인 것만, 구독 직후 첫 묶음은 반드시 보낸다
+ *   watchUser(uid, onData(data|null), onError) → 해제 함수
+ *   pushNote(uid, doc, image|null) → 'written' | 'stale'   원격이 더 나중에 바뀌었으면 쓰지 않는다
+ *   fetchImage(uid, id) → { meta, parts: [{ hash, data }] } | null
+ *   pushSettings(uid, { subjectStandard, settingsChangedAt })
+ */
+const Sync = (() => {
+  const DELETED_WHILE_EDITING = '편집 중인 오답이 다른 기기에서 삭제되었습니다. 저장하면 새로 등록됩니다.';
+  const OTHER_ACCOUNT = '이 기기는 다른 Google 계정과 동기화하던 기기입니다. 이 기기의 오답을 새 계정에 합칠까요?';
+
+  const checkpointKey = (uid) => `syncCheckpoint:${uid}`;
+  const noop = () => {};
+
+  function create({ db, remote, hooks = {}, flushDelayMs = 1000 }) {
+    const hook = {
+      applyStandard: hooks.applyStandard || noop,
+      getStandard: hooks.getStandard || (() => '2026'),
+      refreshView: hooks.refreshView || noop,
+      editingId: hooks.editingId || (() => null),
+      toast: hooks.toast || noop,
+      confirm: hooks.confirm || (() => false),
+    };
+
+    let uid = null;
+    let email = null;
+    let unsubscribers = [];
+    let status = { state: 'off', pending: 0, email: null, lastSyncedAt: null };
+    const statusListeners = [];
+    let flushing = null;
+    let flushAgain = false;
+    let fetching = null;
+    let timer = 0;
+
+    async function setStatus(changes) {
+      let pending = status.pending;
+      try {
+        pending = (await db.getOutbox()).length;
+      } catch (error) {
+        console.warn('대기 중인 변경 수를 읽지 못했습니다.', error);
+      }
+      status = { ...status, ...changes, pending, email };
+      statusListeners.forEach((listener) => listener(status));
+    }
+
+    function scheduleFlush() {
+      if (flushDelayMs === null || !uid) return;
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        flush().catch((error) => console.warn('동기화 실패', error));
+      }, flushDelayMs);
+    }
+
+    db.onLocalChange(() => {
+      if (uid) scheduleFlush();
+      else setStatus({});
+    });
+
+    // ------------------------------------------------------------ 받기
+
+    /** 마지막으로 맞춘 이미지 해시. 기록이 다르면 로컬 본문의 해시를 직접 확인한다. */
+    async function syncedImageHash(id, local, doc) {
+      const remoteHash = doc.question && doc.question.image && doc.question.image.hash;
+      if (!remoteHash) return undefined;
+      const state = await db.getSyncState(id);
+      if (state && state.imageHash === remoteHash) return remoteHash;
+      const blob = local && local.question && local.question.image && local.question.image.blob;
+      if (blob && (await SyncCore.sha256Hex(blob)) === remoteHash) {
+        await db.setSyncState({ id, imageHash: remoteHash });
+        return remoteHash;
+      }
+      return state ? state.imageHash : undefined;
+    }
+
+    async function handleNotes(changes) {
+      if (!uid || changes.length === 0) {
+        if (uid) await setStatus({ state: status.state === 'syncing' ? 'synced' : status.state });
+        return;
+      }
+      const outbox = new Map((await db.getOutbox()).map((row) => [row.id, row]));
+      const puts = [];
+      const deleteIds = [];
+      const clear = [];
+      let latest = 0;
+
+      for (const { id, data, serverAt } of changes) {
+        latest = Math.max(latest, serverAt);
+        const pending = outbox.get(id);
+        if (SyncCore.decideIncoming(data, pending) !== 'apply') continue;
+        if (pending) clear.push({ id, changedAt: pending.changedAt });
+        if (data.deleted) {
+          deleteIds.push(id);
+          continue;
+        }
+        const local = await db.getNote(id);
+        puts.push(SyncCore.fromRemoteNote(data, local, await syncedImageHash(id, local, data)));
+      }
+
+      await db.applyRemote({ puts, deleteIds, clear });
+      const checkpoint = (await db.getSetting(checkpointKey(uid))) || 0;
+      if (latest > checkpoint) await db.setSetting(checkpointKey(uid), latest);
+
+      await hook.refreshView();
+      const editing = hook.editingId();
+      if (editing && deleteIds.includes(editing)) hook.toast(DELETED_WHILE_EDITING);
+      await setStatus({ lastSyncedAt: new Date().toISOString() });
+      await fetchPendingImages();
+    }
+
+    async function handleUser(data) {
+      if (!data || !data.settingsChangedAt) return;
+      const local = await db.getSetting('settingsChangedAt');
+      if (local && data.settingsChangedAt <= local) return;
+      await db.setSetting('settingsChangedAt', data.settingsChangedAt);
+      await db.setSetting('settingsDirty', false);
+      await hook.applyStandard(data.subjectStandard);
+    }
+
+    function handleError(error) {
+      console.warn('동기화 구독 오류', error);
+      setStatus({ state: navigator.onLine === false ? 'offline' : 'error' });
+    }
+
+    /** 본문을 아직 받지 못한 이미지를 받는다. 실패하면 다음 기회에 다시 시도한다. */
+    function fetchPendingImages() {
+      if (fetching) return fetching;
+      fetching = (async () => {
+        let filled = false;
+        for (const note of await db.getAllNotes()) {
+          const image = note.question && note.question.image;
+          if (!uid || !image || image.blob || !image.hash) continue;
+          try {
+            const got = await remote.fetchImage(uid, note.id);
+            if (!got || got.meta.hash !== image.hash) continue;
+            const blob = await SyncCore.joinImage(got.meta, got.parts);
+            if (blob && await db.setImageIfPending(note.id, image.hash, blob)) filled = true;
+          } catch (error) {
+            console.warn('이미지를 받지 못했습니다. 다음에 다시 시도합니다.', error);
+          }
+        }
+        if (filled) await hook.refreshView();
+      })().finally(() => {
+        fetching = null;
+      });
+      return fetching;
+    }
+
+    // ------------------------------------------------------------ 올리기
+
+    async function pushEntry(entry) {
+      const note = entry.op === 'put' ? await db.getNote(entry.id) : undefined;
+      if (!note) {
+        await remote.pushNote(uid, SyncCore.tombstone(entry.id, entry.changedAt), null);
+        await db.clearOutbox(entry.id, entry.changedAt);
+        return;
+      }
+
+      const image = note.question && note.question.image;
+      let hash = null;
+      let upload = null;
+      if (image && image.blob) {
+        hash = await SyncCore.sha256Hex(image.blob);
+        const state = await db.getSyncState(note.id);
+        if (!state || state.imageHash !== hash) upload = await SyncCore.makeImageUpload(image, hash);
+      } else if (image && image.hash) {
+        // 아직 받는 중인 이미지: 원격 이미지는 그대로 두고 해시만 다시 적는다.
+        hash = image.hash;
+      }
+
+      const result = await remote.pushNote(uid, SyncCore.toRemoteNote(note, entry.changedAt, hash), upload);
+      await db.clearOutbox(entry.id, entry.changedAt);
+      if (upload && result === 'written') await db.setSyncState({ id: note.id, imageHash: hash });
+    }
+
+    async function flushOnce() {
+      await setStatus({ state: 'syncing' });
+      try {
+        for (const entry of await db.getOutbox()) {
+          if (!uid) return;
+          await pushEntry(entry);
+        }
+        if (uid && await db.getSetting('settingsDirty')) {
+          await remote.pushSettings(uid, {
+            subjectStandard: hook.getStandard(),
+            settingsChangedAt: await db.getSetting('settingsChangedAt'),
+          });
+          await db.setSetting('settingsDirty', false);
+        }
+        await setStatus({ state: 'synced', lastSyncedAt: new Date().toISOString() });
+      } catch (error) {
+        console.warn('변경을 올리지 못했습니다. 다음에 다시 시도합니다.', error);
+        await setStatus({ state: navigator.onLine === false ? 'offline' : 'error' });
+      }
+    }
+
+    function flush() {
+      if (!uid) return Promise.resolve();
+      if (flushing) {
+        flushAgain = true;
+        return flushing;
+      }
+      flushing = (async () => {
+        do {
+          flushAgain = false;
+          await flushOnce();
+        } while (flushAgain && uid);
+      })().finally(() => {
+        flushing = null;
+      });
+      return flushing;
+    }
+
+    // ------------------------------------------------------------ 연결
+
+    async function begin(user) {
+      stop();
+      uid = user.uid;
+      email = user.email;
+      await setStatus({ state: 'syncing' });
+      const since = (await db.getSetting(checkpointKey(uid))) || 0;
+      unsubscribers.push(remote.watchNotes(uid, since, handleNotes, handleError));
+      unsubscribers.push(remote.watchUser(uid, handleUser, handleError));
+      await flush();
+    }
+
+    function stop() {
+      unsubscribers.forEach((unsubscribe) => unsubscribe());
+      unsubscribers = [];
+      clearTimeout(timer);
+    }
+
+    async function signIn() {
+      const user = await remote.signIn();
+      const linked = await db.getSetting('syncUid');
+      const otherAccount = Boolean(linked) && linked !== user.uid;
+      if (otherAccount && !hook.confirm(OTHER_ACCOUNT)) {
+        await remote.signOut();
+        return false;
+      }
+      await db.setSetting('syncUid', user.uid);
+      await db.setSetting('syncEmail', user.email);
+      await db.setSetting('syncActive', true);
+      db.setTracking(true);
+      if (otherAccount || (await db.getSetting(checkpointKey(user.uid))) === undefined) {
+        await db.enqueueAll();
+        await db.setSetting(checkpointKey(user.uid), 0);
+      }
+      await begin(user);
+      return true;
+    }
+
+    /** 시작할 때 이전 로그인 세션을 이어 간다. 세션이 없으면 다시 로그인하라고 알린다. */
+    async function resume() {
+      if (!await db.getSetting('syncActive')) {
+        await setStatus({ state: 'off' });
+        return;
+      }
+      email = (await db.getSetting('syncEmail')) || null;
+      const user = await new Promise((resolve) => {
+        let settled = false;
+        let unsubscribe = null;
+        unsubscribe = remote.onAuth((value) => {
+          if (settled) return;
+          settled = true;
+          resolve(value);
+          if (unsubscribe) unsubscribe();
+        });
+        if (settled) unsubscribe();
+      });
+      if (!user || user.uid !== await db.getSetting('syncUid')) {
+        await setStatus({ state: 'needs-login' });
+        return;
+      }
+      await begin(user);
+    }
+
+    /** 로그아웃해도 계정 연결과 변경 기록은 남겨, 다시 로그인하면 그동안의 변경을 올린다. */
+    async function signOut() {
+      stop();
+      uid = null;
+      await db.setSetting('syncActive', false);
+      await remote.signOut();
+      await setStatus({ state: 'off' });
+    }
+
+    async function settingsChanged() {
+      await db.setSetting('settingsChangedAt', new Date().toISOString());
+      await db.setSetting('settingsDirty', true);
+      await flush();
+    }
+
+    async function syncNow() {
+      await flush();
+      await fetchPendingImages();
+    }
+
+    return {
+      signIn,
+      resume,
+      signOut,
+      flush,
+      syncNow,
+      settingsChanged,
+      stop,
+      getStatus: () => status,
+      onStatus(listener) {
+        statusListeners.push(listener);
+      },
+    };
+  }
+
+  return { create };
+})();
