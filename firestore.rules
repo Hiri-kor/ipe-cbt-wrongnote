@@ -1,0 +1,13 @@
+rules_version = '2';
+
+// 본인 계정 하나만 자기 데이터를 읽고 쓸 수 있다. 다른 경로는 모두 거부된다.
+// REPLACE_WITH_YOUR_UID 자리에 앱 설정 화면 "기기 간 동기화"에 나오는 uid를 넣고 게시한다.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /users/{userId}/{document=**} {
+      allow read, write: if request.auth != null
+                         && request.auth.uid == userId
+                         && userId == "REPLACE_WITH_YOUR_UID";
+    }
+  }
+}

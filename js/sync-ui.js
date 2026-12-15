@@ -136,9 +136,9 @@ const SyncUI = (() => {
       setMessage('파일로 연 경우에는 동기화를 쓸 수 없습니다. 웹 주소로 열어 주세요.');
       return;
     }
-    if (!window.FirebaseRemote) {
+    if (!window.FirebaseRemote || !window.FirebaseRemote.isConfigured(window.FIREBASE_CONFIG)) {
       $('#sync-login').disabled = true;
-      setMessage('동기화 설정이 아직 없습니다.');
+      setMessage('Firebase 설정이 아직 없습니다. 저장소의 docs/firebase-setup.md를 보고 설정해 주세요.');
       return;
     }
 

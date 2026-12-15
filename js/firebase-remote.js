@@ -1,0 +1,139 @@
+'use strict';
+
+/**
+ * Firebase(Auth + Firestore)로 구현한 Remote. 인터페이스는 js/sync.js 머리말을 본다.
+ * SDK는 create()를 부를 때 gstatic에서 동적 import()로 받는다. 앱 시작은 이 파일을 기다리지 않는다.
+ *
+ * Firestore 구조:
+ *   users/{uid}                          { subjectStandard, settingsChangedAt }
+ *   users/{uid}/notes/{id}               오답(이미지 본문 제외) + changedAt, deleted, serverAt
+ *   users/{uid}/images/{id}              { name, type, size, hash, partCount }
+ *   users/{uid}/images/{id}/parts/{i}    { hash, data: Bytes }
+ */
+const FirebaseRemote = (() => {
+  const SDK_VERSION = '13.4.0';
+  const SDK_BASE = `https://www.gstatic.com/firebasejs/${SDK_VERSION}`;
+  // 이보다 큰 이미지는 조각을 먼저 따로 쓰고, 정보 문서와 노트만 트랜잭션으로 쓴다.
+  const SINGLE_WRITE_LIMIT = 9000000;
+
+  const isConfigured = (config) => Boolean(config && config.apiKey && config.projectId);
+
+  async function create(config) {
+    if (!isConfigured(config)) {
+      throw new Error('Firebase 설정이 비어 있습니다. docs/firebase-setup.md를 보세요.');
+    }
+    const [appSdk, authSdk, fs] = await Promise.all([
+      import(`${SDK_BASE}/firebase-app.js`),
+      import(`${SDK_BASE}/firebase-auth.js`),
+      import(`${SDK_BASE}/firebase-firestore.js`),
+    ]);
+
+    const app = appSdk.initializeApp(config);
+    const auth = authSdk.getAuth(app);
+    // 오답에 undefined 값이 섞여 있어도 저장이 실패하지 않게 한다.
+    const db = fs.initializeFirestore(app, { ignoreUndefinedProperties: true });
+
+    const noteRef = (uid, id) => fs.doc(db, 'users', uid, 'notes', id);
+    const imageRef = (uid, id) => fs.doc(db, 'users', uid, 'images', id);
+    const partRef = (uid, id, index) => fs.doc(db, 'users', uid, 'images', id, 'parts', String(index));
+    const userRef = (uid) => fs.doc(db, 'users', uid);
+    const toUser = (user) => (user ? { uid: user.uid, email: user.email } : null);
+
+    /** 구독 콜백이 겹쳐 돌지 않도록 차례로 처리한다. */
+    function serial(handler, onError) {
+      let chain = Promise.resolve();
+      return (value) => {
+        chain = chain.then(() => handler(value)).catch(onError);
+      };
+    }
+
+    return {
+      onAuth(listener) {
+        return authSdk.onAuthStateChanged(auth, (user) => listener(toUser(user)));
+      },
+
+      async signIn() {
+        const result = await authSdk.signInWithPopup(auth, new authSdk.GoogleAuthProvider());
+        return toUser(result.user);
+      },
+
+      signOut: () => authSdk.signOut(auth),
+
+      watchNotes(uid, sinceMs, onBatch, onError) {
+        const notes = fs.query(
+          fs.collection(db, 'users', uid, 'notes'),
+          fs.where('serverAt', '>=', fs.Timestamp.fromMillis(sinceMs)),
+        );
+        const deliver = serial(onBatch, onError);
+        return fs.onSnapshot(notes, (snapshot) => {
+          const changes = snapshot.docChanges()
+            // 이 기기에서 쓴 뒤 아직 서버가 확정하지 않은 변경은 건너뛴다. 확정되면 다시 온다.
+            .filter((change) => change.type !== 'removed' && !change.doc.metadata.hasPendingWrites)
+            .map((change) => {
+              const data = change.doc.data();
+              const serverAt = data.serverAt ? data.serverAt.toMillis() : 0;
+              return { id: change.doc.id, data: { ...data, serverAt }, serverAt };
+            });
+          deliver(changes);
+        }, onError);
+      },
+
+      watchUser(uid, onData, onError) {
+        const deliver = serial(onData, onError);
+        return fs.onSnapshot(userRef(uid), (snapshot) => {
+          if (snapshot.metadata.hasPendingWrites) return;
+          deliver(snapshot.exists() ? snapshot.data() : null);
+        }, onError);
+      },
+
+      /** 원격이 더 나중에 바뀌었으면 쓰지 않고 'stale'을 돌려준다. */
+      async pushNote(uid, doc, image) {
+        const ref = noteRef(uid, doc.id);
+        const parts = image
+          ? image.parts.map((data, index) => [
+            partRef(uid, doc.id, index),
+            { hash: image.meta.hash, data: fs.Bytes.fromUint8Array(data) },
+          ])
+          : [];
+        const large = Boolean(image) && image.meta.size > SINGLE_WRITE_LIMIT;
+
+        if (large) {
+          const current = await fs.getDoc(ref);
+          if (current.exists() && current.get('changedAt') > doc.changedAt) return 'stale';
+          // 조각 → 정보 → 노트 순서를 지키면, 받는 쪽은 덜 쓴 이미지를 보지 않는다.
+          for (const [partDoc, value] of parts) await fs.setDoc(partDoc, value);
+        }
+
+        return fs.runTransaction(db, async (tx) => {
+          const current = await tx.get(ref);
+          if (current.exists() && current.get('changedAt') > doc.changedAt) return 'stale';
+          if (image) {
+            if (!large) parts.forEach(([partDoc, value]) => tx.set(partDoc, value));
+            tx.set(imageRef(uid, doc.id), image.meta);
+          }
+          tx.set(ref, { ...doc, serverAt: fs.serverTimestamp() });
+          return 'written';
+        });
+      },
+
+      async fetchImage(uid, id) {
+        const metaSnapshot = await fs.getDoc(imageRef(uid, id));
+        if (!metaSnapshot.exists()) return null;
+        const meta = metaSnapshot.data();
+        const snapshots = await Promise.all(
+          Array.from({ length: meta.partCount }, (_, index) => fs.getDoc(partRef(uid, id, index))),
+        );
+        return {
+          meta,
+          parts: snapshots.map((snapshot) => (snapshot.exists()
+            ? { hash: snapshot.get('hash'), data: snapshot.get('data').toUint8Array() }
+            : null)),
+        };
+      },
+
+      pushSettings: (uid, data) => fs.setDoc(userRef(uid), data, { merge: true }),
+    };
+  }
+
+  return { create, isConfigured, SDK_VERSION };
+})();

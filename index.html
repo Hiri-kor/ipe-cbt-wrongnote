@@ -341,7 +341,7 @@
   </main>
 
   <footer class="site-footer">
-    <p>본 앱은 개인 학습용 오답노트 도구입니다. 사용자가 입력한 문제의 저작권은 원 출처(출판사·문제 제공 사이트 등)에 있으며, 입력된 데이터는 사용자 브라우저에만 저장되고 외부로 전송되지 않습니다. 본 앱은 한국산업인력공단 및 각 교재·사이트와 무관한 비공식 도구입니다.</p>
+    <p>본 앱은 개인 학습용 오답노트 도구입니다. 사용자가 입력한 문제의 저작권은 원 출처(출판사·문제 제공 사이트 등)에 있으며, 입력된 데이터는 사용자 브라우저에 저장되며, 설정에서 기기 간 동기화에 로그인한 경우에만 사용자 본인의 Firebase 프로젝트에도 저장됩니다. 본 앱은 한국산업인력공단 및 각 교재·사이트와 무관한 비공식 도구입니다.</p>
   </footer>
 
   <dialog id="notice-dialog" aria-labelledby="notice-title">
@@ -371,8 +371,10 @@
   <script src="js/app.js"></script>
   <script src="js/review.js"></script>
   <script src="js/stats.js"></script>
+  <script src="js/firebase-config.js"></script>
   <script src="js/sync-core.js"></script>
   <script src="js/sync.js"></script>
+  <script src="js/firebase-remote.js"></script>
   <script src="js/sync-ui.js"></script>
 </body>
 </html>
