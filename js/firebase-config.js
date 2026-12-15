@@ -8,10 +8,10 @@
  * 값이 비어 있으면 설정 화면의 로그인 버튼이 꺼진다.
  */
 window.FIREBASE_CONFIG = {
-  apiKey: '',
-  authDomain: '',
-  projectId: '',
-  storageBucket: '',
-  messagingSenderId: '',
-  appId: '',
+  apiKey: 'AIzaSyBorl09aTVW4K2P-D6Cw2LXaVep6Khn-BE',
+  authDomain: 'cbt-wrongnote.firebaseapp.com',
+  projectId: 'cbt-wrongnote',
+  storageBucket: 'cbt-wrongnote.firebasestorage.app',
+  messagingSenderId: '720828436798',
+  appId: '1:720828436798:web:6f5e44679880cbba2f9c6f',
 };
